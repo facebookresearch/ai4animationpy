@@ -38,9 +38,18 @@ def Standardize(logits, classes=None, eps=1e-6):
 def Gaussian(logits, classes=None, noise=None):
     classes = logits.shape[-1] if classes is None else classes
     latents = Standardize(logits, classes)
-    noise_scale = torch.rand_like(latents[..., :1])
-    noise = noise_scale * torch.randn_like(latents)
+    if noise is None:
+        noise_scale = torch.rand_like(latents[..., :1])
+        noise = noise_scale * torch.randn_like(latents)
     return Standardize(latents + noise, classes)
+
+
+def Sphere(logits, classes):
+    """Project grouped vectors onto the unit ball, preserving lengths below one."""
+    ValidateCategoricalShape(logits, classes)
+    grouped = logits.reshape(-1, classes)
+    lengths = torch.linalg.vector_norm(grouped, dim=-1, keepdim=True)
+    return (grouped / lengths.clamp_min(1.0)).reshape(logits.shape)
 
 
 def UnitSphere(logits, classes, eps=1e-6):
@@ -52,6 +61,23 @@ def UnitSphere(logits, classes, eps=1e-6):
     fallback = torch.zeros_like(grouped)
     fallback[..., 0] = 1.0
     return torch.where(lengths > eps, normalized, fallback).reshape(logits.shape)
+
+
+def Phasic(logits, noise=None):
+    """Rotate unit 2D vectors uniformly within +/-noise * max_angle degrees."""
+    max_angle = 180.0  # Degrees at noise=1.0.
+    latents = UnitSphere(logits, 2).reshape(*logits.shape[:-1], -1, 2)
+    if noise is None:
+        noise = torch.rand_like(latents[..., :1, 0])
+    else:
+        noise = torch.as_tensor(noise, device=logits.device, dtype=logits.dtype)
+    angles = noise * (torch.rand_like(latents[..., 0]) * 2.0 - 1.0)
+    angles = angles * (max_angle * torch.pi / 180.0)
+    cosine, sine = torch.cos(angles), torch.sin(angles)
+    x, y = latents.unbind(dim=-1)
+    return torch.stack((cosine * x - sine * y, sine * x + cosine * y), dim=-1).reshape(
+        logits.shape
+    )
 
 
 def Argmax(probs, classes):

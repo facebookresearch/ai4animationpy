@@ -4,20 +4,14 @@
 
 from abc import ABC
 
-from ai4animation.AI4Animation import AI4Animation
-
 
 class Component(ABC):
     """Base component attached to an Entity in the scene graph."""
 
-    def __init__(self, entity, params) -> None:
-        """Initialize component, run Start, and optionally enter standalone mode."""
-        self.Entity = entity
-        self.Start(params)
-        if AI4Animation.Standalone is not None:
-            self.Standalone()
+    Entity = None
+    Enabled = True
 
-    def Start(self, params) -> None:
+    def Start(self) -> None:
         """Called once when the component is first attached to an entity."""
 
     def Standalone(self) -> None:
@@ -31,3 +25,6 @@ class Component(ABC):
 
     def GUI(self) -> None:
         """Called every frame to render component GUI elements."""
+
+    def Destroy(self) -> None:
+        """Called before the component's entity is removed from the scene."""

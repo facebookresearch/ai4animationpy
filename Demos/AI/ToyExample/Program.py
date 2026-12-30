@@ -94,8 +94,9 @@ class Program:
 
 
 def main():
-    AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)
+    AI4Animation(Program())
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

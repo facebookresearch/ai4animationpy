@@ -1,0 +1,37 @@
+# (c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai4animation"
+version = "1.0.0"
+description = "AI4Animation Python Framework - Neural network-based character animation"
+authors = [
+  { name = "Paul Starke" },
+  { name = "Sebastian Starke" },
+]
+requires-python = "==3.12.13"
+dependencies = [
+  "raylib>=5.5.0.4,<5.6",
+  "numpy==1.26.4",
+  "pygltflib==1.16.5",
+  "imageio-ffmpeg>=0.6.0",
+  "torch>=2.0.0",
+  "torchvision>=0.15.0",
+  "torchaudio>=2.0.0",
+  "scipy>=1.7.0",
+  "matplotlib>=3.10.3",
+  "scikit-learn>=1.7.1",
+  "einops>=0.8.1",
+  "tqdm",
+  "pyyaml",
+  "onnxruntime",
+]
+
+[project.scripts]
+convert = "ai4animation.Import.BatchConverter:main"
+
+[tool.setuptools.packages.find]
+where = ["."]

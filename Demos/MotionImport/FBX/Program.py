@@ -24,19 +24,20 @@ class Program:
         self.Motion = Motion.LoadFromFBX(self.Filename)
         self.RootModule = RootModule(
             self.Motion,
-            Definitions.HipName,
-            Definitions.LeftHipName,
-            Definitions.RightHipName,
-            Definitions.LeftShoulderName,
-            Definitions.RightShoulderName,
-            Definitions.NeckName,
+            RootModule.Topology.Biped(
+                Hip=Definitions.HipName,
+                LeftHip=Definitions.LeftHipName,
+                RightHip=Definitions.RightHipName,
+                LeftShoulder=Definitions.LeftShoulderName,
+                RightShoulder=Definitions.RightShoulderName,
+            ),
         )
 
         self.Mirror = False
         self.Pose = None
         entity = AI4Animation.Scene.AddEntity("Actor")
         model_path = os.path.join(ASSETS_PATH, "Model.glb")
-        self.Actor = entity.AddComponent(Actor, model_path, None)
+        self.Actor = entity.AddComponent(Actor(model_path))
         self.Actor.Entity.SetPosition(Vector3.Create(0, 0, 0))
 
     def Standalone(self):
@@ -44,20 +45,22 @@ class Program:
 
     def Update(self):
         timestamp = Time.TotalTime % self.Motion.TotalTime  # [0]
-        self.Pose = self.Motion.GetBoneTransformations(
+        self.Pose = self.Motion.GetTransforms(
             timestamps=timestamp, mirrored=self.Mirror
         )
         self.Actor.Skeleton.SetRoot(
-            self.RootModule.GetTransforms(timestamps=timestamp, mirrored=self.Mirror)
+            self.RootModule.GetTransforms(timestamp, mirrored=self.Mirror)
         )
         self.Actor.Skeleton.SetTransforms(
-            self.Motion.GetBoneTransformations(
+            self.Motion.GetTransforms(
                 timestamps=timestamp,
-                bone_names_or_indices=list(self.Actor.Skeleton.Hierarchy.BoneNames),
+                bones=list(self.Actor.Skeleton.Hierarchy.BoneNames),
                 mirrored=self.Mirror,
             )
         )
         self.Actor.SyncToScene()
 
 
-AI4Animation(Program("geno.fbx"))
+if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
+    AI4Animation(Program("geno.fbx"))

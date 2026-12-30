@@ -36,7 +36,13 @@ class FeedTensor:
         if not self.Verify(count):
             return
 
-        self.Data[..., self.Pivot : self.Pivot + count] = values
+        try:
+            self.Data[..., self.Pivot : self.Pivot + count] = values
+        except (TypeError, ValueError, RuntimeError) as error:
+            raise ValueError(
+                f"FeedTensor {self.Name} could not feed "
+                f"{type(values).__name__} into {type(self.Data).__name__}."
+            ) from error
         self.Pivot += count
 
     def FeedVector3(self, values, x=True, y=True, z=True):

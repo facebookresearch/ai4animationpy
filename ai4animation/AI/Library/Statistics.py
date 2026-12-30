@@ -105,9 +105,7 @@ calculate-a-running-standard-deviation>
         if values.shape[0] == 0:
             return
         self.Active = True
-        if data.is_cuda:
-            values = values.cpu()
-        values = values.detach().numpy()
+        values = values.detach().cpu().numpy()
         batch_n = values.shape[0]
         batch_mean = np.mean(values, axis=0)
         batch_m2 = np.sum((values - batch_mean) ** 2, axis=0)

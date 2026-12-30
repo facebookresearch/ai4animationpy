@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 
 import numpy as np
-import torch
 
 SCRIPT_DIR = Path(__file__).parent
 ASSETS_PATH = str(SCRIPT_DIR.parent / "_ASSETS_/Geno")
@@ -15,11 +14,11 @@ from ai4animation import (
     FeedTensor,
     GuidanceModule,
     MotionModule,
+    NeuralNetwork,
     ReadTensor,
     RootModule,
     Rotation,
     Tensor,
-    Time,
     TimeSeries,
     Transform,
     Utility,
@@ -36,30 +35,33 @@ from Sequence import Sequence
 class MotionController:
     def __init__(self):
         self.Actor = AI4Animation.Scene.AddEntity("Actor").AddComponent(
-            Actor, os.path.join(ASSETS_PATH, "Model.glb"), Definitions.FULL_BODY_NAMES
+            Actor(os.path.join(ASSETS_PATH, "Model.glb"), Definitions.FULL_BODY_NAMES)
         )
-        self.Model = torch.load(
-            os.path.join(SCRIPT_DIR, "Models/Network.pt"), weights_only=False
-        )
-        self.Model.eval()
-        self.PostProcessor = torch.load(
-            os.path.join(SCRIPT_DIR, "Models/PostProcessor.pt"), weights_only=False
-        )
-        self.PostProcessor.eval()
+        self.Model = NeuralNetwork.LoadModel(
+            os.path.join(SCRIPT_DIR, "Models/Network.pt"),
+            trusted=True,
+            useConfiguredDevice=False,
+        ).TorchModel
+        self.PostProcessor = NeuralNetwork.LoadModel(
+            os.path.join(SCRIPT_DIR, "Models/PostProcessor.pt"),
+            trusted=True,
+            useConfiguredDevice=False,
+        ).TorchModel
         self.SequenceWindow = 0.5
         self.SequenceLength = 16
         self.SequenceFPS = 30
         self.MaxTimescale = 1.5
         self.TimescaleSensitivity = 5.0
         self.Timescale = 1.0
+        self.SolveIK = True
         self.SolverIterations = 1
         self.SolverAccuracy = 1e-3
-        self.ContactPower = 3.0
+        self.ContactPower = 2.0
         self.NetworkIterations = 3
         self.Synchronization = 0.0
-        self.Timescale = 1.0
-        self.TrajectoryCorrection = 0.25
-        self.Timestamp = Time.TotalTime
+        self.TrajectoryCorrection = 0.1
+        self.ConnectionPower = 2.0
+        self.EulerIntegration = 0.5
 
         self.ControlSeries = TimeSeries(0.0, self.SequenceWindow, self.SequenceLength)
         self.SimulationObject = RootModule.Series(self.ControlSeries)
@@ -115,35 +117,21 @@ class MotionController:
                 Definitions.RightBallName,
             ),
         )
-        self.Previous = None
         self.Sequence = None
 
-    def Update(self, goal, control_strength, guidance_pose, dt, prediction_frequency):
-        # Update control every frame
-        self.Control(goal, control_strength, guidance_pose)
+    def Update(self, trajectory, guidance_pose, dt, prediction_frequency):
+        self.Control(trajectory, guidance_pose)
 
-        # Predict future sequence every few frames
-        if self.Timestamp == 0.0 or Time.TotalTime - self.Timestamp > (
-            1.0 / prediction_frequency
+        # Keep prediction, blend and playback on the same scaled clock.
+        if (
+            self.Sequence is None
+            or self.Sequence.Timestamps[0] <= -1.0 / prediction_frequency
         ):
-            self.Timestamp = Time.TotalTime
             self.PredictSequence()
+        self.Animate(dt)
 
-        # Animate motion every frame
-        if self.Sequence is not None:
-            self.Animate(dt, prediction_frequency)
-
-    def Control(self, goal, control_strength, guidance_pose):
-        self.ControlFromTarget(
-            self.SimulationObject,
-            Transform.Interpolate(
-                self.Actor.Skeleton.Root,
-                self.SimulationObject.Transforms[0],
-                0.5,
-            ),
-            goal,
-            control_strength,
-        )
+    def Control(self, trajectory, guidance_pose):
+        self.SimulationObject = trajectory
         speed = Vector3.Length(self.SimulationObject.GetVelocity(0))
 
         if speed < 0.1:
@@ -153,21 +141,28 @@ class MotionController:
         else:
             self.GuidanceControl.Positions = guidance_pose.copy()
 
-        # Correction
-        if self.Sequence is not None:
+        # Seed the first prediction from the navigation trajectory.
+        if self.Sequence is None:
+            self.RootControl.Transforms = trajectory.Transforms.copy()
+            self.RootControl.Velocities = trajectory.Velocities.copy()
+        else:
             # Trajectory
             self.RootControl.Transforms = Transform.Interpolate(
                 self.SimulationObject.Transforms,
                 self.Sequence.Trajectory.Transforms,
                 self.TrajectoryCorrection,
             )
-            for i in range(self.RootControl.SampleCount):
-                target = Transform.GetPosition(self.RootControl.Transforms)[i:]
-                current = self.Actor.Skeleton.GetRootPosition().reshape(-1, 3)
-                time = self.RootControl.Timestamps[i:].reshape(-1, 1)
-                self.RootControl.Velocities[i] = Tensor.Sum(
-                    target - current, axis=0, keepDim=False
-                ) / Tensor.Sum(time, axis=0, keepDim=False)
+            times = self.RootControl.Timestamps
+            offsets = (
+                Transform.GetPosition(self.RootControl.Transforms)
+                - self.Actor.Skeleton.GetRootPosition()
+            )
+            weightedOffsets = times[:, None] * offsets
+            squaredTimes = times * times
+            for index in range(self.RootControl.SampleCount):
+                self.RootControl.Velocities[index] = Tensor.Sum(
+                    weightedOffsets[index:], axis=0, keepDim=False
+                ) / Tensor.Sum(squaredTimes[index:], axis=0, keepDim=False)
             self.RootControl.Velocities = Vector3.Lerp(
                 self.RootControl.Velocities,
                 self.Sequence.Trajectory.Velocities,
@@ -237,21 +232,20 @@ class MotionController:
             futureRootTransforms.reshape(self.SequenceLength, 1, 4, 4),
         )
 
-        self.Previous = self.Sequence
-        self.Sequence = Sequence()
-        self.Previous = self.Sequence if self.Previous is None else self.Previous
-        self.Sequence.Timestamps = Tensor.LinSpace(
-            0.0, self.SequenceWindow, self.SequenceLength
-        )
-        self.Sequence.Trajectory = RootModule.Series(
-            self.ControlSeries, futureRootTransforms, futureRootVelocities
-        )
-        self.Sequence.Motion = MotionModule.Series(
+        self.Sequence = Sequence(
             self.ControlSeries,
-            list(self.Actor.Skeleton.Hierarchy.BoneNames),
-            futureMotionTransforms,
-            futureMotionVelocities,
+            RootModule.Series(
+                self.ControlSeries, futureRootTransforms, futureRootVelocities
+            ),
+            MotionModule.Series(
+                self.ControlSeries,
+                list(self.Actor.Skeleton.Hierarchy.BoneNames),
+                futureMotionTransforms,
+                futureMotionVelocities,
+            ),
+            previous=self.Sequence,
         )
+        self.Sequence.Connect(self.Actor.Skeleton, self.ConnectionPower)
 
         # Predict Contacts
         inputs = FeedTensor("X", self.PostProcessor.input_dim())
@@ -291,7 +285,7 @@ class MotionController:
             Tensor.Clamp(contacts, 0, 1), self.ContactPower
         )
 
-    def Animate(self, dt, prediction_frequency):
+    def Animate(self, dt):
         requiredSpeed = (
             Vector3.Distance(
                 self.Actor.Skeleton.GetRootPosition(),
@@ -314,112 +308,35 @@ class MotionController:
             self.Synchronization, sync, dt, self.TimescaleSensitivity
         )
 
-        sdt = dt * self.Timescale
-
-        blend = (Time.TotalTime - self.Timestamp) * prediction_frequency
-        root = Transform.Interpolate(
-            self.Previous.SampleRoot(sdt), self.Sequence.SampleRoot(sdt), blend
+        skeleton = self.Actor.Skeleton
+        contacts = self.Sequence.Advance(
+            skeleton, dt * self.Timescale, self.EulerIntegration
         )
-        positions = Vector3.Lerp(
-            self.Previous.SamplePositions(sdt),
-            self.Sequence.SamplePositions(sdt),
-            blend,
-        )
-        rotations = Rotation.Interpolate(
-            self.Previous.SampleRotations(sdt),
-            self.Sequence.SampleRotations(sdt),
-            blend,
-        )
-        velocities = Vector3.Lerp(
-            self.Previous.SampleVelocities(sdt),
-            self.Sequence.SampleVelocities(sdt),
-            blend,
-        )
-        contacts = Tensor.Interpolate(
-            self.Previous.SampleContacts(sdt), self.Sequence.SampleContacts(sdt), blend
-        )
-
-        self.Actor.Skeleton.Root = Transform.Interpolate(
-            root, self.Actor.Skeleton.Root, self.Sequence.GetRootLock()
-        )
-        self.Actor.Skeleton.SetTransforms(
-            Transform.TR(
-                Vector3.Lerp(
-                    self.Actor.Skeleton.GetPositions() + velocities * sdt,
-                    positions,
-                    0.5,
-                ),
-                rotations,
+        skeleton.RestoreBoneLengths()
+        skeleton.RestoreBoneAlignments()
+        if self.SolveIK:
+            leftPole = Vector3.PositionFrom(
+                Vector3.UnitZ(), skeleton.GetTransforms(Definitions.LeftKneeName)
             )
-        )
-        self.Actor.Skeleton.SetVelocities(velocities)
-
-        self.Actor.Skeleton.RestoreBoneLengths()
-        self.Actor.Skeleton.RestoreBoneAlignments()
-
-        self.LeftLegIK.Solve(
-            ankleContact=contacts[0],
-            ballContact=contacts[1],
-            maxIterations=self.SolverIterations,
-            maxAccuracy=self.SolverAccuracy,
-            poleTarget=Vector3.PositionFrom(
-                Vector3.Create(0.0, 0.0, 1.0),
-                self.Actor.Skeleton.GetTransforms(
-                    self.Actor.Skeleton.Hierarchy.GetBoneIndices(
-                        Definitions.LeftKneeName
-                    )
-                ),
-            ),
-            poleWeight=1.0,
-        )
-        self.RightLegIK.Solve(
-            ankleContact=contacts[2],
-            ballContact=contacts[3],
-            maxIterations=self.SolverIterations,
-            maxAccuracy=self.SolverAccuracy,
-            poleTarget=Vector3.PositionFrom(
-                Vector3.Create(0.0, 0.0, 1.0),
-                self.Actor.Skeleton.GetTransforms(
-                    self.Actor.Skeleton.Hierarchy.GetBoneIndices(
-                        Definitions.RightKneeName
-                    )
-                ),
-            ),
-            poleWeight=1.0,
-        )
+            rightPole = Vector3.PositionFrom(
+                Vector3.UnitZ(), skeleton.GetTransforms(Definitions.RightKneeName)
+            )
+            self.LeftLegIK.Solve(
+                contacts[0],
+                contacts[1],
+                self.SolverIterations,
+                self.SolverAccuracy,
+                leftPole,
+            )
+            self.RightLegIK.Solve(
+                contacts[2],
+                contacts[3],
+                self.SolverIterations,
+                self.SolverAccuracy,
+                rightPole,
+            )
+        else:
+            self.LeftLegIK.ResetTargets()
+            self.RightLegIK.ResetTargets()
 
         self.Actor.SyncToScene()
-
-        self.Previous.Timestamps -= sdt
-        self.Sequence.Timestamps -= sdt
-
-    def ControlFromTarget(self, trajectory, start, goal, strength=1.0):
-        start_position = Transform.GetPosition(start).copy()
-        goal_position = Transform.GetPosition(goal).copy()
-        start_position[..., 1] = 0.0
-        goal_position[..., 1] = 0.0
-
-        delta = goal_position - start_position
-        start_direction = Transform.GetAxisZ(start).copy()
-        start_direction[..., 1] = 0.0
-        if Vector3.Length(delta) != 0.0:
-            goal_direction = delta
-        else:
-            goal_direction = Transform.GetAxisZ(goal).copy()
-            goal_direction[..., 1] = 0.0
-        if Vector3.Length(goal_direction) == 0.0:
-            goal_direction = start_direction
-        if Vector3.Length(start_direction) == 0.0:
-            start_direction = goal_direction
-
-        weight = Tensor.Unsqueeze(Tensor.LinSpace(0.0, 1.0, trajectory.SampleCount), -1)
-        positions = Vector3.Lerp(start_position, goal_position, weight)
-        directions = Vector3.Normalize(
-            Vector3.Lerp(start_direction, goal_direction, weight)
-        )
-        trajectory.Transforms = Transform.TR(positions, Rotation.LookPlanar(directions))
-        trajectory.Velocities = Tensor.Repeat(
-            (strength * delta / max(trajectory.Window, Tensor.EPS)).reshape(1, 3),
-            trajectory.SampleCount,
-            0,
-        )

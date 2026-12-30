@@ -20,7 +20,6 @@ from ai4animation import (
     RootModule,
     Rotation,
     Tensor,
-    TimeSeries,
     Transform,
     Utility,
     Vector3,
@@ -52,12 +51,13 @@ class Program:
             [
                 lambda x: RootModule(
                     x,
-                    Definitions.HipName,
-                    Definitions.LeftHipName,
-                    Definitions.RightHipName,
-                    Definitions.LeftShoulderName,
-                    Definitions.RightShoulderName,
-                    Definitions.NeckName,
+                    RootModule.Topology.Biped(
+                        Hip=Definitions.HipName,
+                        LeftHip=Definitions.LeftHipName,
+                        RightHip=Definitions.RightHipName,
+                        LeftShoulder=Definitions.LeftShoulderName,
+                        RightShoulder=Definitions.RightShoulderName,
+                    ),
                 ),
                 lambda x: MotionModule(x),
                 lambda x: MirrorModule(
@@ -98,15 +98,16 @@ class Program:
 
     def Standalone(self):
         self.Editor = AI4Animation.Scene.AddEntity("Editor").AddComponent(
-            MotionEditor,
-            self.Dataset,
-            os.path.join(ASSETS_PATH, "Model.glb"),
-            BONES,
+            MotionEditor(
+                self.Dataset,
+                os.path.join(ASSETS_PATH, "Model.glb"),
+                BONES,
+            )
         )
         self.Actor = AI4Animation.Scene.AddEntity("Actor").AddComponent(
-            Actor, os.path.join(ASSETS_PATH, "Model.glb"), BONES
+            Actor(os.path.join(ASSETS_PATH, "Model.glb"), BONES)
         )
-        self.Actor.SkinnedMesh.SetColor(AI4Animation.Color.RED)
+        self.Actor.Mesh.SetColor(AI4Animation.Color.RED)
         AI4Animation.Standalone.Camera.SetTarget(self.Actor.Entity)
 
     def Update(self):
@@ -133,21 +134,22 @@ class Program:
 
         inputs = FeedTensor("X", (len(timestamps), FEATURE_DIM))
 
-        window = Tensor.RandomUniform(min=0.0, max=1.0)
-        smoothing = TimeSeries(-window / 2, window / 2, 10)
+        smoothing = Tensor.RandomUniform(min=0.0, max=1.0)
         rootInv = Tensor.Inverse(
             motion.GetModule(RootModule).GetTransforms(
-                timestamps, mirrored=mirrored, smoothing=smoothing
+                timestamps,
+                mirrored=mirrored,
+                smoothing=smoothing,
             )
         )
 
         # Inputs
         transforms = Transform.TransformationFrom(
-            motion.GetBoneTransformations(timestamps, BONES, mirrored=mirrored),
+            motion.GetTransforms(timestamps, BONES, mirrored=mirrored),
             rootInv.reshape(-1, 1, 4, 4),
         )
         velocities = Vector3.DirectionFrom(
-            motion.GetBoneVelocities(timestamps, BONES, mirrored=mirrored),
+            motion.GetVelocities(timestamps, BONES, mirrored=mirrored),
             rootInv.reshape(-1, 1, 4, 4),
         )
         inputs.Feed(Transform.GetPosition(transforms))
@@ -201,8 +203,9 @@ class Program:
 
 
 def main():
-    AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)
+    AI4Animation(Program())
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

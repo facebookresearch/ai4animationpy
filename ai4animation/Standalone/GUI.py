@@ -3,39 +3,149 @@
 import builtins
 
 import numpy as np
+import pyray as pr
 import raylib as rl
 from ai4animation import Time, Utility
 from ai4animation.AI4Animation import AI4Animation
 from ai4animation.Math import Rotation, Vector3
 
 PRECISION = 3
+MouseBlockers = []
 
 
-def ScreenWidth():
-    return rl.GetScreenWidth()
+def BeginFrame():
+    MouseBlockers.clear()
 
 
-def ScreenHeight():
-    return rl.GetScreenHeight()
+def BlockMouse(rectangle):
+    MouseBlockers.append(rectangle.Copy())
+
+
+def IsMouseBlocked():
+    mouse = rl.GetMousePosition()
+    return any(
+        rl.CheckCollisionPointRec(mouse, rectangle.Screen().Tuple())
+        for rectangle in MouseBlockers
+    )
+
+
+def CreateRectangle(pos=None, size=None):
+    if pos is not None and size is None:
+        raise ValueError("GUI position requires a size")
+    pos = (0.0, 0.0) if pos is None else pos
+    size = (1.0, 1.0) if size is None else size
+    return Rectangle(pos[0], pos[1], size[0], size[1])
 
 
 class Canvas:
-    def __init__(self, label, x, y, w, h, scale_width=True, scale_height=True):
+    LAYOUTS = ("vertical", "horizontal")
+
+    def __init__(
+        self,
+        pos,
+        size,
+        label=None,
+        scale_width=True,
+        scale_height=True,
+        layout=None,
+        padding=0.0,
+        spacing=0.0,
+    ):
+        if layout is not None and layout not in self.LAYOUTS:
+            raise ValueError(f"Unsupported canvas layout: {layout}")
+        if spacing < 0.0:
+            raise ValueError("Canvas spacing must be non-negative")
         self.Label = label
-        self.Rectangle = Rectangle(x, y, w, h)
-        self.Header = Rectangle(x, y, w, 0.03)
+        self.Rectangle = CreateRectangle(pos, size)
+        self.Header = (
+            Rectangle(pos[0], pos[1], size[0], 0.03) if label is not None else None
+        )
         self.Items = []
         self.ScaleWidth = scale_width
         self.ScaleHeight = scale_height
+        self.Layout = layout
+        self.Padding = self.NormalizePadding(padding)
+        self.Spacing = spacing
+        self.Scroll = rl.ffi.new("Vector2 *")
+        self.ScrollView = rl.ffi.new("Rectangle *")
+        self.Scrolling = False
+        self.Clipping = False
         self.HeadColor = Utility.Opacity(AI4Animation.Color.BLACK, 1.0)
         self.BodyColor = Utility.Opacity(AI4Animation.Color.BLACK, 0.3)
         self.TextColor = AI4Animation.Color.WHITE
         self.FrameColor = AI4Animation.Color.WHITE
 
-    def AddItem(self, item):
-        self.Items.append(item)
+    @staticmethod
+    def NormalizePadding(padding):
+        if isinstance(padding, (int, float)):
+            values = (padding,) * 4
+        elif len(padding) == 2:
+            values = (padding[0], padding[1], padding[0], padding[1])
+        elif len(padding) == 4:
+            values = tuple(padding)
+        else:
+            raise ValueError("Canvas padding must have one, two, or four values")
 
-    def ToCanvas(self, rectangle):
+        if any(value < 0.0 for value in values):
+            raise ValueError("Canvas padding must be non-negative")
+        return values
+
+    @staticmethod
+    def ValidateSize(size):
+        if len(size) != 2 or size[0] <= 0.0 or size[1] <= 0.0:
+            raise ValueError("Canvas item sizes must contain two positive values")
+        return tuple(size)
+
+    def AddItem(self, item):
+        if self.Layout is not None and getattr(item, "Position", None) is None:
+            size = getattr(item, "Size", None)
+            if size is None:
+                raise ValueError("Flow canvas items require an explicit size")
+            self.ValidateSize(size)
+
+        owner = getattr(item, "Canvas", None)
+        if owner is not None and owner is not self:
+            raise ValueError("A GUI item cannot be owned by multiple canvases")
+        if item in self.Items:
+            raise ValueError("A GUI item can only be added to a canvas once")
+
+        if hasattr(item, "Canvas"):
+            item.Canvas = self
+        self.Items.append(item)
+        return item
+
+    def RemoveItem(self, item):
+        if item in self.Items:
+            self.Items.remove(item)
+            if getattr(item, "Canvas", None) is self:
+                item.Canvas = None
+
+    def LayoutItems(self):
+        if self.Layout is None:
+            return
+
+        left, top, _, _ = self.Padding
+        header = 0.0
+        if self.Header is not None:
+            header = (
+                self.Header.height / self.Rectangle.height
+                if self.ScaleHeight
+                else self.Header.height
+            )
+
+        cursor = (top + header) if self.Layout == "vertical" else left
+        for item in self.Items:
+            if getattr(item, "Position", None) is not None:
+                continue
+            width, height = self.ValidateSize(item.Size)
+            if self.Layout == "vertical":
+                item.Rectangle = Rectangle(left, cursor, width, height)
+                cursor += height + self.Spacing
+            else:
+                item.Rectangle = Rectangle(cursor, top + header, width, height)
+                cursor += width + self.Spacing
+
+    def _ToCanvas(self, rectangle):
         rectangle = rectangle.Copy()
 
         if self.ScaleWidth:
@@ -52,49 +162,262 @@ class Canvas:
 
         return rectangle
 
+    def ToCanvas(self, rectangle):
+        rectangle = self._ToCanvas(rectangle)
+        rectangle.y += self.Scroll[0].y / AI4Animation.Standalone.ScreenHeight()
+        return rectangle
+
+    def DrawScrollPanel(self):
+        bounds = self.Rectangle.Screen()
+        if self.Header is not None:
+            headerHeight = self.Header.Screen().height
+            bounds.y += headerHeight
+            bounds.height = max(0.0, bounds.height - headerHeight)
+        height = bounds.height
+        bottom = self.Padding[3] * AI4Animation.Standalone.ScreenHeight()
+        if self.ScaleHeight:
+            bottom *= self.Rectangle.height
+        overflowX = False
+        for item in self.Items:
+            rectangle = getattr(item, "Rectangle", None)
+            if rectangle is None:
+                continue
+            rectangle = self._ToCanvas(rectangle).Screen()
+            overflowX |= (
+                rectangle.x < bounds.x - 1e-6
+                or rectangle.x + rectangle.width > bounds.x + bounds.width + 1e-6
+            )
+            height = max(height, rectangle.y + rectangle.height + bottom - bounds.y)
+        self.Scrolling = height > bounds.height + 1e-6
+        self.Clipping = self.Scrolling or overflowX
+        self.Scroll[0].x = 0.0
+        if self.Scrolling:
+            self.DrawVerticalScrollBar(bounds, height)
+        else:
+            self.Scroll[0].y = 0.0
+            if self.Clipping:
+                self.ScrollView[0] = bounds.Tuple()
+
+    def DrawVerticalScrollBar(self, bounds, height):
+        border = rl.GuiGetStyle(rl.DEFAULT, rl.BORDER_WIDTH)
+        barWidth = rl.GuiGetStyle(rl.LISTVIEW, rl.SCROLLBAR_WIDTH)
+        # Raygui adds a horizontal bar if the content extends into the vertical bar's space.
+        width = int(bounds.width) - 2 * border - barWidth
+        if width <= 0 or bounds.height <= 2 * border:
+            self.Scroll[0].y = 0.0
+            self.ScrollView[0] = bounds.Tuple()
+            return
+        background = rl.GuiGetStyle(rl.DEFAULT, rl.BACKGROUND_COLOR)
+        rl.GuiSetStyle(rl.DEFAULT, rl.BACKGROUND_COLOR, 0)
+        try:
+            rl.GuiScrollPanel(
+                bounds.Tuple(),
+                rl.ffi.NULL,
+                (0.0, 0.0, width, height),
+                self.Scroll,
+                self.ScrollView,
+            )
+        finally:
+            rl.GuiSetStyle(rl.DEFAULT, rl.BACKGROUND_COLOR, background)
+
+    def IsMouseVisible(self):
+        if not self.Clipping:
+            return True
+        view = self.ScrollView[0]
+        return rl.CheckCollisionPointRec(
+            rl.GetMousePosition(), (view.x, view.y, view.width, view.height)
+        )
+
     def GUI(self):
+        self.LayoutItems()
+        BlockMouse(self.Rectangle)
         rl.DrawRectangleRec(self.Rectangle.Screen().Tuple(), self.BodyColor)
-        rl.DrawRectangleRec(self.Header.Screen().Tuple(), self.HeadColor)
         rl.DrawRectangleLinesEx(self.Rectangle.Screen().Tuple(), 2.0, self.FrameColor)
 
-        size = self.Header.height * 0.75
-        offset_x = (
-            self.Header.width / 2
-            - rl.MeasureText(Utility.ToBytes(self.Label), int(ScreenHeight() * size))
-            / ScreenWidth()
-            / 2
-        )
-        offset_y = self.Header.height / 2 - 0.4 * size
-        AI4Animation.Draw.Text(
-            self.Label,
-            self.Rectangle.x + offset_x,
-            self.Rectangle.y + offset_y,
-            size,
-            color=self.TextColor,
-        )
+        self.DrawScrollPanel()
 
-        for item in self.Items:
-            item.GUI()
+        if self.Header is not None:
+            label = self.Label() if callable(self.Label) else self.Label
+            rl.DrawRectangleRec(self.Header.Screen().Tuple(), self.HeadColor)
+            size = self.Header.height * 0.75
+            offset_x = (
+                self.Header.width / 2
+                - AI4Animation.Font.Measure(
+                    label, int(AI4Animation.Standalone.ScreenHeight() * size)
+                ).x
+                / AI4Animation.Standalone.ScreenWidth()
+                / 2
+            )
+            offset_y = self.Header.height / 2 - size / 2
+            AI4Animation.Draw.Text(
+                label,
+                self.Rectangle.x + offset_x,
+                self.Rectangle.y + offset_y,
+                size,
+                color=self.TextColor,
+            )
+
+        self.DrawItems()
+        rl.DrawRectangleLinesEx(self.Rectangle.Screen().Tuple(), 2.0, self.FrameColor)
+
+    def DrawItems(self):
+        view = self.ScrollView[0] if self.Clipping else None
+        if view is not None:
+            rl.BeginScissorMode(
+                int(view.x),
+                int(view.y),
+                max(0, int(view.width)),
+                max(0, int(view.height)),
+            )
+        try:
+            for item in self.Items:
+                rectangle = getattr(item, "Rectangle", None)
+                if view is not None and rectangle is not None:
+                    rectangle = self.ToCanvas(rectangle).Screen()
+                    if (
+                        rectangle.x + rectangle.width <= view.x
+                        or rectangle.x >= view.x + view.width
+                        or rectangle.y + rectangle.height <= view.y
+                        or rectangle.y >= view.y + view.height
+                    ):
+                        continue
+                if view is None or self.IsMouseVisible():
+                    item.GUI()
+                else:
+                    state = rl.GuiGetState()
+                    rl.GuiDisable()
+                    try:
+                        item.GUI()
+                    finally:
+                        rl.GuiSetState(state)
+        finally:
+            if view is not None:
+                rl.EndScissorMode()
+
+
+class DrawItem:
+    def __init__(self, draw, pos=None, size=None):
+        if not callable(draw):
+            raise TypeError("DrawItem requires a callable")
+        self.Draw = draw
+        self.Position = pos
+        self.Size = size
+        self.Rectangle = CreateRectangle(pos, size)
+        self.Canvas = None
+
+    def GUI(self):
+        rectangle = (
+            self.Canvas.ToCanvas(self.Rectangle) if self.Canvas else self.Rectangle
+        )
+        self.Draw(rectangle)
+
+
+class Label:
+    def __init__(
+        self,
+        text,
+        pos=None,
+        size=None,
+        font_size=0.012,
+        color=None,
+        background=None,
+    ):
+        self.Text = text
+        self.Position = pos
+        self.Size = size
+        self.Rectangle = CreateRectangle(pos, size)
+        self.Canvas = None
+        self.FontSize = font_size
+        self.Color = AI4Animation.Color.BLACK if color is None else color
+        self.Background = background
+
+    def GUI(self):
+        rectangle = (
+            self.Canvas.ToCanvas(self.Rectangle) if self.Canvas else self.Rectangle
+        )
+        if self.Background is not None:
+            rl.DrawRectangleRec(rectangle.Screen().Tuple(), self.Background)
+        text = str(self.Text() if callable(self.Text) else self.Text)
+        font_size = int(AI4Animation.Standalone.ScreenHeight() * self.FontSize)
+        width = rectangle.Screen().width * 0.9
+        fitted = text
+        while fitted and AI4Animation.Font.Measure(fitted, font_size).x > width:
+            text = text[:-1]
+            fitted = text + "..." if text else ""
+        AI4Animation.Draw.Text(
+            fitted,
+            rectangle.x + rectangle.width / 2.0,
+            rectangle.y + (rectangle.height - self.FontSize) / 2.0,
+            self.FontSize,
+            self.Color,
+            pivot=0.5,
+        )
 
 
 class Slider:
     def __init__(
-        self, x, y, w, h, value, min, max, integers=False, canvas=None, label=None
+        self,
+        pos=None,
+        size=None,
+        value=0.0,
+        min=0.0,
+        max=1.0,
+        integers=False,
+        label=None,
+        fill_color=None,
     ):
-        self.Rectangle = Rectangle(x, y, w, h)
+        self.Position = pos
+        self.Size = size
+        self.Rectangle = CreateRectangle(pos, size)
         self.Value = rl.ffi.new("float *", value)
         self.Min = min
         self.Max = max
         self.Integers = integers
-        self.Canvas = canvas
+        self.FillColor = fill_color
+        self.Canvas = None
         self.PrevValue = self.GetValue()
         self.Modified = False
         self.Label = label
+        self.BindingGetter = None
+        self.BindingSetter = None
 
-    def GUI(self, value=None):
+    def Bind(self, target, member):
+        # Supported bindings, each normalized into one accessor pair:
+        # (object, "attribute")
+        # (container, index)
+        # (getter, setter)
+        if callable(target) and callable(member):
+            self.BindingGetter = target
+            self.BindingSetter = member
+        elif isinstance(member, str):
+            self.BindingGetter = lambda: getattr(target, member)
+            self.BindingSetter = lambda value: setattr(target, member, value)
+        else:
+            self.BindingGetter = lambda: target[member]
+            self.BindingSetter = lambda value: target.__setitem__(member, value)
+        self.PullBoundValue()
+        return self
+
+    def IsBound(self):
+        return self.BindingGetter is not None
+
+    def SetBoundValue(self, value):
+        self.BindingSetter(value)
+
+    def PullBoundValue(self):
+        value = self.BindingGetter()
+        value = int(round(value)) if self.Integers else value
+        self.Value[0] = value
+        self.PrevValue = value
+
+    def GUI(self):
+        if self.IsBound():
+            self.PullBoundValue()
+
         rectangle = (
             self.Canvas.ToCanvas(self.Rectangle) if self.Canvas else self.Rectangle
         )
+        BlockMouse(rectangle)
         rl.GuiSliderBar(
             rectangle.Screen().Tuple(), b"", b"", self.Value, self.Min, self.Max
         )
@@ -102,8 +425,10 @@ class Slider:
             self.PrevValue, PRECISION
         )
         self.PrevValue = self.GetValue()
-        if value is not None and not self.Modified:
-            self.SetValue(value)
+        if self.Modified and self.IsBound():
+            self.SetBoundValue(self.GetValue())
+        if self.FillColor is not None:
+            self.DrawFill(rectangle)
 
         if self.Label is not None:
             AI4Animation.Draw.Text(
@@ -115,12 +440,27 @@ class Slider:
                 pivot=0.5,
             )
 
-        return self.GetValue()
+    def DrawFill(self, rectangle):
+        screen = rectangle.Screen()
+        fraction = (
+            (self.GetValue() - self.Min) / (self.Max - self.Min)
+            if self.Max > self.Min
+            else 0.0
+        )
+        fraction = builtins.max(0.0, builtins.min(1.0, fraction))
+        rl.DrawRectangleRec(screen.Tuple(), AI4Animation.Color.LIGHTGRAY)
+        rl.DrawRectangleRec(
+            (screen.x, screen.y, screen.width * fraction, screen.height),
+            self.FillColor,
+        )
+        rl.DrawRectangleLinesEx(screen.Tuple(), 2.0, AI4Animation.Color.GRAY)
 
     def SetValue(self, value):
         value = int(round(value)) if self.Integers else value
         self.Value[0] = value
         self.PrevValue = value
+        if self.IsBound():
+            self.SetBoundValue(value)
 
     def GetValue(self):
         return int(round(self.Value[0])) if self.Integers else self.Value[0]
@@ -128,13 +468,20 @@ class Slider:
 
 class Dropdown:
     def __init__(
-        self, label, x, y, w, h, options, canvas=None
+        self,
+        pos=None,
+        size=None,
+        label=None,
+        options=None,
     ):  # Option is tuple of (name, lambda)
-        self.Rectangle = Rectangle(x, y, w, h)
-        self.Canvas = canvas
-        self.Button = Button(label, x, y, w, h, False, True, canvas)
-        self.Options = options
+        self.Position = pos
+        self.Size = size
+        self.Rectangle = CreateRectangle(pos, size)
+        self.Canvas = None
+        self.Button = Button(pos=pos, size=size, label=label, state=False, toggle=True)
+        self.Options = [] if options is None else options
         self.Items = None
+        self.Colors = None
 
     def Select(self, index):
         self.Options[index][1](index)
@@ -142,6 +489,9 @@ class Dropdown:
         self.Items = None
 
     def GUI(self, colors=None):
+        colors = self.Colors if colors is None else colors
+        self.Button.Canvas = self.Canvas
+        self.Button.Rectangle = self.Rectangle.Copy()
         self.Button.GUI()
         if self.Button.Active:
             if self.Items is None:
@@ -149,14 +499,14 @@ class Dropdown:
                 for i in range(len(self.Options)):
                     self.Items.append(
                         Button(
-                            self.Options[i][0],
-                            self.Rectangle.x,
-                            self.Rectangle.y + (i + 1) * self.Rectangle.height,
-                            self.Rectangle.width,
-                            self.Rectangle.height,
-                            False,
-                            True,
-                            canvas=self.Canvas,
+                            pos=(
+                                self.Rectangle.x,
+                                self.Rectangle.y + (i + 1) * self.Rectangle.height,
+                            ),
+                            size=(self.Rectangle.width, self.Rectangle.height),
+                            label=self.Options[i][0],
+                            state=False,
+                            toggle=True,
                             color_default=(
                                 AI4Animation.Color.ORANGE
                                 if colors is not None and colors[i]
@@ -170,6 +520,7 @@ class Dropdown:
                         )
                     )
             for i in range(len(self.Items)):
+                self.Items[i].Canvas = self.Canvas
                 self.Items[i].GUI()
                 if self.Items[i].Active:
                     self.Select(i)
@@ -177,15 +528,24 @@ class Dropdown:
 
 
 class TextField:
-    def __init__(self, x, y, w, h, canvas=None, default=None):
+    def __init__(
+        self,
+        pos=None,
+        size=None,
+        default=None,
+    ):
+        self.Position = pos
+        self.Size = size
         self.Text = ""
-        self.Rectangle = Rectangle(x, y, w, h)
+        self.Rectangle = CreateRectangle(pos, size)
         self.Changed = False
         self.Selected = False
-        self.Canvas = canvas
+        self.Canvas = None
         self.Default = "" if default is None else default
 
     def IsHovered(self):
+        if self.Canvas is not None and not self.Canvas.IsMouseVisible():
+            return False
         rectangle = (
             self.Canvas.ToCanvas(self.Rectangle) if self.Canvas else self.Rectangle
         )
@@ -211,6 +571,7 @@ class TextField:
         rectangle = (
             self.Canvas.ToCanvas(self.Rectangle) if self.Canvas else self.Rectangle
         )
+        BlockMouse(rectangle)
         screenRectangle = rectangle.Screen()
         rl.DrawRectangleRec(screenRectangle.Tuple(), AI4Animation.Color.WHITE)
         rl.DrawRectangleLinesEx(
@@ -268,26 +629,27 @@ class TextField:
 class Button:
     def __init__(
         self,
-        label,
-        x,
-        y,
-        w,
-        h,
+        pos=None,
+        size=None,
+        label=None,
         state=True,
         toggle=True,
-        canvas=None,
         color_default=None,
         color_hovered=None,
         color_active=None,
         border_default=None,
         border_hovered=None,
         border_active=None,
+        image=None,
     ):
+        self.Position = pos
+        self.Size = size
         self.Label = label
-        self.Rectangle = Rectangle(x, y, w, h)
+        self.Rectangle = CreateRectangle(pos, size)
         self.Active = state
-        self.Canvas = canvas
+        self.Canvas = None
         self.Toggle = toggle
+        self.Image = image
 
         self.ColorDefault = (
             AI4Animation.Color.LIGHTGRAY if not color_default else color_default
@@ -309,6 +671,8 @@ class Button:
         )
 
     def IsHovered(self):
+        if self.Canvas is not None and not self.Canvas.IsMouseVisible():
+            return False
         rectangle = (
             self.Canvas.ToCanvas(self.Rectangle) if self.Canvas else self.Rectangle
         )
@@ -327,6 +691,7 @@ class Button:
         rectangle = (
             self.Canvas.ToCanvas(self.Rectangle) if self.Canvas else self.Rectangle
         )
+        BlockMouse(rectangle)
         screenRectangle = rectangle.Screen()
         rl.DrawRectangleRec(
             screenRectangle.Tuple(),
@@ -350,11 +715,34 @@ class Button:
             ),
         )
 
+        if self.Image is not None:
+            padding = 0.15 * min(screenRectangle.width, screenRectangle.height)
+            size = min(
+                screenRectangle.width - 2.0 * padding,
+                screenRectangle.height - 2.0 * padding,
+            )
+            pr.draw_texture_pro(
+                self.Image,
+                pr.Rectangle(0.0, 0.0, self.Image.width, self.Image.height),
+                pr.Rectangle(
+                    screenRectangle.x + (screenRectangle.width - size) / 2.0,
+                    screenRectangle.y + (screenRectangle.height - size) / 2.0,
+                    size,
+                    size,
+                ),
+                pr.Vector2(0.0, 0.0),
+                0.0,
+                pr.WHITE,
+            )
+            return
+
         size = rectangle.height * 0.75
         offset_x = (
             rectangle.width / 2
-            - rl.MeasureText(Utility.ToBytes(self.Label), int(ScreenHeight() * size))
-            / ScreenWidth()
+            - AI4Animation.Font.Measure(
+                self.Label, int(AI4Animation.Standalone.ScreenHeight() * size)
+            ).x
+            / AI4Animation.Standalone.ScreenWidth()
             / 2
         )
         offset_y = rectangle.height / 2 - size / 2
@@ -383,51 +771,44 @@ class Handle:
 
     def GUI(self):
         width = 0.0125
-        height = width * ScreenWidth() / ScreenHeight()
+        height = (
+            width
+            * AI4Animation.Standalone.ScreenWidth()
+            / AI4Animation.Standalone.ScreenHeight()
+        )
         pos = rl.GetWorldToScreen(
             Vector3.ToRayLib(self.Entity.GetPosition()),
             AI4Animation.Standalone.Camera.Camera,
         )
         self.Rectangle = Rectangle(
-            pos.x / ScreenWidth() - width / 2,
-            pos.y / ScreenHeight() - height / 2,
+            pos.x / AI4Animation.Standalone.ScreenWidth() - width / 2,
+            pos.y / AI4Animation.Standalone.ScreenHeight() - height / 2,
             width,
             height,
         )
 
-        if self.IsHovered():
-            rl.DrawCircle(
-                int(
-                    self.Rectangle.Screen().Tuple()[0]
-                    + self.Rectangle.Screen().Tuple()[2] / 2
-                ),
-                int(
-                    self.Rectangle.Screen().Tuple()[1]
-                    + self.Rectangle.Screen().Tuple()[3] / 2
-                ),
-                int(self.Rectangle.Screen().Tuple()[2] / 2),
-                Utility.Opacity(
-                    self.SelectedColor if self.Selected else self.HoveredColor, 0.5
-                ),
-            )
-        else:
-            rl.DrawCircle(
-                int(
-                    self.Rectangle.Screen().Tuple()[0]
-                    + self.Rectangle.Screen().Tuple()[2] / 2
-                ),
-                int(
-                    self.Rectangle.Screen().Tuple()[1]
-                    + self.Rectangle.Screen().Tuple()[3] / 2
-                ),
-                int(self.Rectangle.Screen().Tuple()[2] / 2),
-                Utility.Opacity(self.DefaultColor, 0.5),
-            )
-
-            # rl.DrawRectangleRec(self.Rectangle.Screen().Tuple(), Opacity(RED if self.IsSelected() else BLACK, 0.5))
+        persistent_selection = (
+            AI4Animation.Standalone.SceneHierarchyPanel.SelectedEntity is self.Entity
+        )
+        selected = self.Selected or persistent_selection
+        color = (
+            self.SelectedColor
+            if selected
+            else self.HoveredColor
+            if self.IsHovered()
+            else self.DefaultColor
+        )
+        screen = self.Rectangle.Screen()
+        rl.DrawCircle(
+            int(screen.x + screen.width / 2),
+            int(screen.y + screen.height / 2),
+            int(screen.width / 2),
+            Utility.Opacity(color, 0.5),
+        )
 
         if self.BecomesSelected():
             self.Selected = True
+            AI4Animation.Standalone.SceneHierarchyPanel.SelectedEntity = self.Entity
 
         if self.BecomesSelectedRotate():
             self.SelectedRotate = True
@@ -490,10 +871,10 @@ class Rectangle:
         self.height = height
 
     def Screen(self):
-        x = ScreenWidth() * self.x
-        y = ScreenHeight() * self.y
-        w = ScreenWidth() * self.width
-        h = ScreenHeight() * self.height
+        x = AI4Animation.Standalone.ScreenWidth() * self.x
+        y = AI4Animation.Standalone.ScreenHeight() * self.y
+        w = AI4Animation.Standalone.ScreenWidth() * self.width
+        h = AI4Animation.Standalone.ScreenHeight() * self.height
         return Rectangle(x, y, w, h)
 
     def Tuple(self):
@@ -503,7 +884,7 @@ class Rectangle:
         return Rectangle(self.x, self.y, self.width, self.height)
 
 
-def _clamp_value(value, min_val, max_val):
+def ClampValue(value, min_val, max_val):
     if min_val is not None and value < min_val:
         return min_val
     if max_val is not None and value > max_val:
@@ -511,7 +892,7 @@ def _clamp_value(value, min_val, max_val):
     return value
 
 
-def _draw_curve_legend(
+def DrawCurveLegend(
     curveLabels, colors, plot_left, plot_right, label_height, legend_font_size, y, h
 ):
     legend_row_y = y + 0.015 + label_height
@@ -521,8 +902,8 @@ def _draw_curve_legend(
     slot_width = (plot_right - plot_left) / legend_count
     for idx, curveLabel in enumerate(curveLabels):
         text_width = (
-            rl.MeasureText(Utility.ToBytes(curveLabel), legend_font_size)
-            / ScreenWidth()
+            AI4Animation.Font.Measure(curveLabel, legend_font_size).x
+            / AI4Animation.Standalone.ScreenWidth()
         )
         item_width = marker_size + marker_gap + text_width
         slot_left = plot_left + idx * slot_width
@@ -597,16 +978,17 @@ def CurvePlot(
 
     rl.DrawRectangleRec(screenRectangle.Tuple(), backgroundColor)
 
-    label_font_size = builtins.max(10, int(ScreenHeight() * (h / 6.0)))
-    legend_font_size = builtins.max(10, int(ScreenHeight() * (h / 9.0)))
-    label_height = 0.0 if label is None else label_font_size / ScreenHeight() + 0.01
+    screen_height = AI4Animation.Standalone.ScreenHeight()
+    label_font_size = builtins.max(10, int(screen_height * (h / 6.0)))
+    legend_font_size = builtins.max(10, int(screen_height * (h / 9.0)))
+    label_height = 0.0 if label is None else label_font_size / screen_height + 0.01
 
     legend_count = 0
     if curveLabels is not None:
         legend_count = len(curveLabels)
 
     legend_height = (
-        0.0 if legend_count == 0 else legend_font_size / ScreenHeight() + 0.016
+        0.0 if legend_count == 0 else legend_font_size / screen_height + 0.016
     )
     top_padding = 0.025 * h + label_height + legend_height
     left_padding = 0.03 * w
@@ -622,36 +1004,36 @@ def CurvePlot(
     for step in range(1, 4):
         grid_y = Utility.Normalize(step, 0, 4, plot_bottom, plot_top)
         rl.DrawLine(
-            int(ScreenWidth() * plot_left),
-            int(ScreenHeight() * grid_y),
-            int(ScreenWidth() * plot_right),
-            int(ScreenHeight() * grid_y),
+            int(AI4Animation.Standalone.ScreenWidth() * plot_left),
+            int(screen_height * grid_y),
+            int(AI4Animation.Standalone.ScreenWidth() * plot_right),
+            int(screen_height * grid_y),
             grid_color,
         )
 
     for row in range(rows):
         color = colors[row % len(colors)]
         for col in range(1, cols):
-            prev_value = _clamp_value(values[row, col - 1], min, max)
-            next_value = _clamp_value(values[row, col], min, max)
+            prev_value = ClampValue(values[row, col - 1], min, max)
+            next_value = ClampValue(values[row, col], min, max)
 
-            x1 = ScreenWidth() * Utility.Normalize(
+            x1 = AI4Animation.Standalone.ScreenWidth() * Utility.Normalize(
                 col - 1, 0, cols - 1, plot_left, plot_right
             )
-            x2 = ScreenWidth() * Utility.Normalize(
+            x2 = AI4Animation.Standalone.ScreenWidth() * Utility.Normalize(
                 col, 0, cols - 1, plot_left, plot_right
             )
-            y1 = ScreenHeight() * Utility.Normalize(
+            y1 = screen_height * Utility.Normalize(
                 prev_value, values_min, values_max, plot_bottom, plot_top
             )
-            y2 = ScreenHeight() * Utility.Normalize(
+            y2 = screen_height * Utility.Normalize(
                 next_value, values_min, values_max, plot_bottom, plot_top
             )
             rl.DrawLine(int(x1), int(y1), int(x2), int(y2), color)
 
-        final_value = _clamp_value(values[row, -1], min, max)
-        final_x = ScreenWidth() * plot_right
-        final_y = ScreenHeight() * Utility.Normalize(
+        final_value = ClampValue(values[row, -1], min, max)
+        final_x = AI4Animation.Standalone.ScreenWidth() * plot_right
+        final_y = screen_height * Utility.Normalize(
             final_value, values_min, values_max, plot_bottom, plot_top
         )
         rl.DrawCircle(int(final_x), int(final_y), 3.0, color)
@@ -669,7 +1051,7 @@ def CurvePlot(
         )
 
     if legend_count > 0:
-        _draw_curve_legend(
+        DrawCurveLegend(
             curveLabels,
             colors,
             plot_left,
@@ -678,6 +1060,86 @@ def CurvePlot(
             legend_font_size,
             y,
             h,
+        )
+
+
+def Heatmap(
+    x,
+    y,
+    w,
+    h,
+    values,
+    label=None,
+    min=None,
+    max=None,
+    lowColor=None,
+    centerColor=None,
+    highColor=None,
+    frameColor=None,
+    opacity=1.0,
+):
+    if len(values.shape) > 2:
+        print(
+            "Drawing heatmaps for tensors with more than 2 dimensions is not supported."
+        )
+        return
+
+    if len(values.shape) == 1:
+        values = values.reshape(1, -1)
+
+    rows, cols = values.shape
+    if rows == 0 or cols == 0:
+        return
+
+    values_min = float(np.min(values)) if min is None else min
+    values_max = float(np.max(values)) if max is None else max
+    if values_min == values_max:
+        values_max = values_min + 1.0
+
+    lowColor = AI4Animation.Color.BLUE if lowColor is None else lowColor
+    centerColor = AI4Animation.Color.WHITE if centerColor is None else centerColor
+    highColor = AI4Animation.Color.RED if highColor is None else highColor
+    frameColor = AI4Animation.Color.BLACK if frameColor is None else frameColor
+
+    label_height = 0.0 if label is None else 0.025
+    plot_rectangle = Rectangle(x, y + label_height, w, h - label_height)
+    cell_width = plot_rectangle.width / cols
+    cell_height = plot_rectangle.height / rows
+
+    for row in range(rows):
+        for col in range(cols):
+            ratio = float(
+                np.clip(
+                    (values[row, col] - values_min) / (values_max - values_min),
+                    0.0,
+                    1.0,
+                )
+            )
+            color = (
+                AI4Animation.Color.Lerp(lowColor, centerColor, 2.0 * ratio)
+                if ratio < 0.5
+                else AI4Animation.Color.Lerp(centerColor, highColor, 2.0 * ratio - 1.0)
+            )
+            color = Utility.Opacity(color, opacity)
+            cell = Rectangle(
+                plot_rectangle.x + col * cell_width,
+                plot_rectangle.y + row * cell_height,
+                cell_width,
+                cell_height,
+            ).Screen()
+            rl.DrawRectangleRec(cell.Tuple(), color)
+
+    screen_rectangle = plot_rectangle.Screen()
+    rl.DrawRectangleLinesEx(screen_rectangle.Tuple(), 2.0, frameColor)
+
+    if label is not None:
+        AI4Animation.Draw.Text(
+            label,
+            x + w / 2.0,
+            y,
+            size=0.02,
+            color=AI4Animation.Color.BLACK,
+            pivot=0.5,
         )
 
 
@@ -729,23 +1191,23 @@ def BarPlot(
             color = colors[row][col] if isinstance(colors, list) else colors
             value = values[row, col]
             if min is not None and max is not None:
-                value = _clamp_value(value, min, max)
+                value = ClampValue(value, min, max)
                 value = Utility.Normalize(value, min, max, 0.0, 1.0)
             ratio = bar_inner_height * value
-            bar_x = ScreenWidth() * (
+            bar_x = AI4Animation.Standalone.ScreenWidth() * (
                 (x + w - bar_width)
                 if cols == 1
                 else Utility.Normalize(col, 0, cols - 1, x, x + w - bar_width)
             )
-            bar_y = ScreenHeight() * (
+            bar_y = AI4Animation.Standalone.ScreenHeight() * (
                 (y + h - ratio)
                 if rows == 1
                 else Utility.Normalize(
                     row, 0, rows - 1, y + bar_height - ratio, y + h - ratio
                 )
             )
-            bar_w = ScreenWidth() * bar_width
-            bar_h = ScreenHeight() * ratio
+            bar_w = AI4Animation.Standalone.ScreenWidth() * bar_width
+            bar_h = AI4Animation.Standalone.ScreenHeight() * ratio
             rl.DrawRectangleRec((bar_x, bar_y, bar_w, bar_h), color)
 
     rl.DrawRectangleLinesEx(screenRectangle.Tuple(), 2.0, frameColor)
@@ -778,9 +1240,8 @@ def HorizontalPivot(
     else:
         value = Utility.Normalize(value, limits[0], limits[1], 0.0, 1.0)
     frameRectangle = Rectangle(x, y, w, h).Screen()
-    pivot_width = w * thickness
     pivotRectangle = Rectangle(
-        x + value * (w - pivot_width), y, pivot_width, h
+        x + value * (w - thickness / 2.0), y, w * thickness, h
     ).Screen()
     backgroundColor = (
         Utility.Opacity(AI4Animation.Color.WHITE, 0.5)

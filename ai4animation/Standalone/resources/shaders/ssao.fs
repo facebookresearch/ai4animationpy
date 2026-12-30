@@ -12,19 +12,19 @@ uniform mat4 camView;
 uniform mat4 camProj;
 uniform mat4 camInvProj;
 uniform mat4 camInvViewProj;
-uniform mat4 lightViewProj;
-uniform sampler2D shadowMap;
+uniform mat4 lightViewProj0;
+uniform mat4 lightViewProj1;
+uniform mat4 lightViewProj2;
+uniform sampler2D shadowMap0;
+uniform sampler2D shadowMap1;
+uniform sampler2D shadowMap2;
 uniform vec2 shadowInvResolution;
+uniform vec3 cascadeSplits;
+uniform vec3 cascadeBlendStarts;
+uniform vec3 cascadeNormalBiases;
+uniform float shadowDepthBias;
 uniform float camClipNear;
 uniform float camClipFar;
-uniform float lightClipNear;
-uniform float lightClipFar;
-uniform vec3 lightDir;
-
-float LinearDepth(float depth, float near, float far)
-{
-    return (2.0 * near) / (far + near - depth * (far - near));
-}
 
 float NonlinearDepth(float depth, float near, float far)
 {
@@ -45,17 +45,103 @@ vec3 Rand(vec2 seed)
 
 vec2 Spiral(int sampleIndex, float turns, float seed)
 {
-	float alpha = (float(sampleIndex) + 0.5) / float(SSAO_SAMPLE_NUM);
-	float angle = alpha * (turns * 2.0 * PI) + 2.0 * PI * seed;
-	return alpha * vec2(cos(angle), sin(angle));
+    float alpha = (float(sampleIndex) + 0.5) / float(SSAO_SAMPLE_NUM);
+    float angle = alpha * (turns * 2.0 * PI) + 2.0 * PI * seed;
+    return alpha * vec2(cos(angle), sin(angle));
+}
+
+float CompareShadow(vec3 lightPosition, float shadowMapDepth)
+{
+    float inside = float(
+        lightPosition.x < 1.0 &&
+        lightPosition.x > 0.0 &&
+        lightPosition.y < 1.0 &&
+        lightPosition.y > 0.0 &&
+        lightPosition.z < 1.0 &&
+        lightPosition.z > 0.0);
+    return 1.0 - inside * float(
+        lightPosition.z - shadowDepthBias > shadowMapDepth);
+}
+
+float SampleShadow0(vec3 position, vec3 normal, vec2 jitter)
+{
+    vec4 lightPosition = lightViewProj0 * vec4(
+        position + cascadeNormalBiases.x * normal, 1.0);
+    lightPosition.xyz = (lightPosition.xyz / lightPosition.w + 1.0) * 0.5;
+    float mapDepth = texture(
+        shadowMap0, lightPosition.xy + shadowInvResolution * jitter).r;
+    return CompareShadow(lightPosition.xyz, mapDepth);
+}
+
+float SampleShadow1(vec3 position, vec3 normal, vec2 jitter)
+{
+    vec4 lightPosition = lightViewProj1 * vec4(
+        position + cascadeNormalBiases.y * normal, 1.0);
+    lightPosition.xyz = (lightPosition.xyz / lightPosition.w + 1.0) * 0.5;
+    float mapDepth = texture(
+        shadowMap1, lightPosition.xy + shadowInvResolution * jitter).r;
+    return CompareShadow(lightPosition.xyz, mapDepth);
+}
+
+float SampleShadow2(vec3 position, vec3 normal, vec2 jitter)
+{
+    vec4 lightPosition = lightViewProj2 * vec4(
+        position + cascadeNormalBiases.z * normal, 1.0);
+    lightPosition.xyz = (lightPosition.xyz / lightPosition.w + 1.0) * 0.5;
+    float mapDepth = texture(
+        shadowMap2, lightPosition.xy + shadowInvResolution * jitter).r;
+    return CompareShadow(lightPosition.xyz, mapDepth);
+}
+
+float CascadedShadow(
+    vec3 position,
+    vec3 normal,
+    vec2 jitter,
+    float viewDepth)
+{
+    if (viewDepth < cascadeBlendStarts.x)
+    {
+        return SampleShadow0(position, normal, jitter);
+    }
+    if (viewDepth < cascadeSplits.x)
+    {
+        float blend = smoothstep(
+            cascadeBlendStarts.x, cascadeSplits.x, viewDepth);
+        return mix(
+            SampleShadow0(position, normal, jitter),
+            SampleShadow1(position, normal, jitter),
+            blend);
+    }
+    if (viewDepth < cascadeBlendStarts.y)
+    {
+        return SampleShadow1(position, normal, jitter);
+    }
+    if (viewDepth < cascadeSplits.y)
+    {
+        float blend = smoothstep(
+            cascadeBlendStarts.y, cascadeSplits.y, viewDepth);
+        return mix(
+            SampleShadow1(position, normal, jitter),
+            SampleShadow2(position, normal, jitter),
+            blend);
+    }
+    if (viewDepth < cascadeBlendStarts.z)
+    {
+        return SampleShadow2(position, normal, jitter);
+    }
+    if (viewDepth < cascadeSplits.z)
+    {
+        float blend = smoothstep(
+            cascadeBlendStarts.z, cascadeSplits.z, viewDepth);
+        return mix(SampleShadow2(position, normal, jitter), 1.0, blend);
+    }
+    return 1.0;
 }
 
 out vec4 finalColor;
 
 void main()
 {
-    // Compute Shadows
-    
     float depth = texture(gbufferDepth, fragTexCoord).r;
     if (depth == 1.0f) { discard; }
 
@@ -63,37 +149,18 @@ void main()
     vec4 fragPositionHomo = camInvViewProj * vec4(positionClip, 1);
     vec3 fragPosition = fragPositionHomo.xyz / fragPositionHomo.w;
     vec3 fragNormal = texture(gbufferNormal, fragTexCoord).xyz * 2.0 - 1.0;
-    
     vec3 seed = Rand(fragTexCoord);
-    
-    float shadowNormalBias = 0.01;
-    
-    vec4 fragPosLightSpace = lightViewProj * vec4(fragPosition + shadowNormalBias * fragNormal, 1);
-    fragPosLightSpace.xyz /= fragPosLightSpace.w;
-    fragPosLightSpace.xyz = (fragPosLightSpace.xyz + 1.0f) / 2.0f;
-    
-    float shadowDepthBias = 0.000005;
-    float shadowClip = float(
-        fragPosLightSpace.x < +1.0 &&
-        fragPosLightSpace.x >  0.0 &&
-        fragPosLightSpace.y < +1.0 &&
-        fragPosLightSpace.y >  0.0);
-        
-    float shadow = 1.0 - shadowClip * float(
-        LinearDepth(fragPosLightSpace.z, lightClipNear, lightClipFar) - shadowDepthBias > 
-        texture(shadowMap, fragPosLightSpace.xy + shadowInvResolution * seed.xy).r);
-    
-    //shadow = texture(shadowMap, fragPosLightSpace.xy).r;
-    
-    // Compute SSAO
-    
+    float viewDepth = -(camView * vec4(fragPosition, 1.0)).z;
+    float shadow = CascadedShadow(
+        fragPosition, fragNormal, seed.xy, viewDepth);
+
     float bias = 0.025f;
     float radius = 0.5f;
     float turns = 7.0f;
     float intensity = 0.15f;
 
     vec3 norm = mat3(camView) * fragNormal;
-    vec3 base = CameraSpace(fragTexCoord, texture(gbufferDepth, fragTexCoord).r);
+    vec3 base = CameraSpace(fragTexCoord, depth);
     float occ = 0.0;
     for (int i = 0; i < SSAO_SAMPLE_NUM; i++)
     {
@@ -116,4 +183,3 @@ void main()
     finalColor.b = 0.0f;
     finalColor.a = 1.0f;
 }
-

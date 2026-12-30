@@ -16,19 +16,16 @@ Definitions = Utility.LoadModule(
 class Program:
     def Start(self):
         actor = AI4Animation.Scene.AddEntity("Actor")
-        self.Actor = actor.AddComponent(
-            Actor, os.path.join(ASSETS_PATH, "Model.glb"), Definitions.FULL_BODY_NAMES
-        )
+        self.Actor = actor.AddComponent(Actor(os.path.join(ASSETS_PATH, "Model.glb")))
 
         self.IK = self.Actor.Skeleton.CreateIK(
-            Definitions.LeftShoulderName, Definitions.LeftWristName
+            Definitions.LeftArmName, Definitions.LeftWristName
         )
 
         self.Target = AI4Animation.Scene.AddEntity("Target")
-        wrist_index = self.Actor.Skeleton.Hierarchy.GetBoneIndices(
-            Definitions.LeftWristName
+        self.Target.SetPosition(
+            self.Actor.Skeleton.GetPositions(Definitions.LeftWristName)
         )
-        self.Target.SetPosition(self.Actor.Skeleton.GetPositions(wrist_index))
 
         self.Pose = self.Actor.Skeleton.GetTransforms()
 
@@ -43,7 +40,7 @@ class Program:
             max_iterations=10,
             threshold=0.001,
         )
-        self.Actor.SyncToScene(self.IK.BoneIndices)
+        self.Actor.SyncToScene()
 
     def Draw(self):
         pass
@@ -54,8 +51,9 @@ class Program:
 
 
 def main():
-    AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)
+    AI4Animation(Program())
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

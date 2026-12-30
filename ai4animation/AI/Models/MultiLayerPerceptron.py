@@ -37,14 +37,40 @@ class Model(nn.Module):
         y = self.OutputStatistics.Denormalize(z)
         return y
 
-    def learn(self, input, output, update_statistics):
+    def add_noise(self, values, amount, std=None):
+        if amount == 0.0:
+            return values
+        sample_scale = values.new_empty(
+            (values.shape[0], *([1] * (values.ndim - 1)))
+        ).uniform_()
+        feature_scale = torch.rand_like(values)
+        noise = amount * sample_scale * feature_scale * torch.randn_like(values)
+        return values + noise if std is None else values + std * noise
+
+    def learn(
+        self,
+        input,
+        output,
+        update_statistics,
+        corruption=0.0,
+        corruption_mask=None,
+    ):
+        """Learn from a batch; True entries in corruption_mask allow input noise."""
+        if not 0.0 <= corruption <= 1.0:
+            raise ValueError("corruption must be between 0 and 1")
         if update_statistics:
             self.InputStatistics.Update(input)
             self.OutputStatistics.Update(output)
 
-        input = self.InputStatistics.Normalize(input)
+        corrupted_input = self.add_noise(
+            input,
+            corruption,
+            self.InputStatistics.GetStd(),
+        )
+        if corruption_mask is not None and corruption != 0.0:
+            corrupted_input = torch.where(corruption_mask, corrupted_input, input)
+        input = self.InputStatistics.Normalize(corrupted_input)
         output = self.OutputStatistics.Normalize(output)
-
         prediction = self.Layers(input)
 
         loss = Losses.MSE(prediction, output)

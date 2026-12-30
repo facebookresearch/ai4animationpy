@@ -35,13 +35,10 @@ class Program:
             [
                 lambda x: RootModule(
                     x,
-                    Definitions.HipName,
-                    Definitions.LeftHipName,
-                    Definitions.RightHipName,
-                    Definitions.LeftShoulderName,
-                    Definitions.RightShoulderName,
-                    Definitions.NeckName,
-                    topology=RootModule.Topology.QUADRUPED,
+                    RootModule.Topology.Quadruped(
+                        Hip=Definitions.HipName,
+                        Neck=Definitions.NeckName,
+                    ),
                 ),
                 lambda x: MotionModule(x),
                 lambda x: ContactModule(
@@ -63,12 +60,13 @@ class Program:
         )
 
         editor.AddComponent(
-            MotionEditor,
-            self.dataset,
-            Motion.LoadFromNPZ(
-                os.path.join(ASSETS_PATH, "Motions", "D1_008_KAN01_001")
-            ).Hierarchy,
-            Definitions.FULL_BODY_NAMES,
+            MotionEditor(
+                self.dataset,
+                bone_names=Definitions.FULL_BODY_NAMES,
+                hierarchy=Motion.Load(
+                    os.path.join(ASSETS_PATH, "Motions", "D1_008_KAN01_001")
+                ).Hierarchy,
+            )
         )
 
         AI4Animation.Standalone.Camera.SetTarget(editor)
@@ -95,4 +93,5 @@ def main():
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

@@ -38,18 +38,18 @@ void main()
 
     vec3 baseNormal = texture(gbufferNormal, fragTexCoord).rgb * 2.0f - 1.0f;
     vec3 basePosition = CameraSpace(fragTexCoord, depth);
-    
+
     vec4 totalColor = vec4(0.0f, 0.0f, 0.0f, 0.0f);
     float totalWeight = 0.0f;
     float stride = 2.0f;
-    
+
     for (int x = -3; x <= 3; x++)
     {
         vec2 sampleTexcoord = fragTexCoord + float(x) * stride * blurDirection * invTextureResolution;
         vec4 sampleColour = texture(inputTexture, sampleTexcoord);
         vec3 sampleNormal = texture(gbufferNormal, sampleTexcoord).rgb * 2.0f - 1.0f;
         vec3 samplePosition = CameraSpace(sampleTexcoord, texture(gbufferDepth, sampleTexcoord).r);
-        
+
         vec3 diffPosition = (samplePosition - basePosition) / 0.05f;
 
         float weightPosition = FastNegExp(dot(diffPosition, diffPosition));
@@ -60,8 +60,8 @@ void main()
         totalColor += weight * sampleColour;
         totalWeight += weight;
     }
-    
-    finalColor = totalColor / totalWeight;    
-    
+
+    finalColor = totalColor / totalWeight;
+
     //finalColor = texture(inputTexture, fragTexCoord);
 }

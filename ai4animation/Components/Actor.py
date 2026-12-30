@@ -2,18 +2,98 @@
 
 """Skeletal actor component with model, scene entities, and visualization."""
 
+import raylib as rl
 from ai4animation import Utility
 from ai4animation.AI4Animation import AI4Animation
 from ai4animation.Animation.Hierarchy import Hierarchy
 from ai4animation.Animation.Skeleton import Skeleton
 from ai4animation.Components.Component import Component
+from ai4animation.Math import Tensor, Transform
+
+
+class ActorVisibilityControl:
+    def __init__(self, button):
+        self.Button = button
+
+    @property
+    def Canvas(self):
+        return self.Button.Canvas
+
+    @Canvas.setter
+    def Canvas(self, value):
+        self.Button.Canvas = value
+
+    @property
+    def Rectangle(self):
+        return self.Button.Rectangle
+
+    @Rectangle.setter
+    def Rectangle(self, value):
+        self.Button.Rectangle = value
+
+    def GUI(self):
+        if self.Button.IsPressed():
+            self.Button.Active = not self.Button.Active
+        rectangle = self.Canvas.ToCanvas(self.Rectangle)
+        active = self.Button.Active
+        background = (
+            (0.22, 0.25, 0.27)
+            if self.Button.IsHovered()
+            else (0.16, 0.22, 0.24)
+            if active
+            else (0.11, 0.12, 0.13)
+        )
+        rl.DrawRectangleRec(
+            rectangle.Screen().Tuple(), AI4Animation.Color.GetColor(*background)
+        )
+        rl.DrawRectangleLinesEx(rectangle.Screen().Tuple(), 1.0, self.Canvas.FrameColor)
+        AI4Animation.Draw.Text(
+            self.Button.Label.removeprefix("Show "),
+            rectangle.x + rectangle.width * 0.035,
+            rectangle.y + (rectangle.height - 0.012) / 2.0,
+            0.012,
+            AI4Animation.Color.WHITE if active else AI4Animation.Color.LIGHTGRAY,
+        )
+        self.DrawState(rectangle, active)
+
+    @staticmethod
+    def DrawState(rectangle, active):
+        badge = AI4Animation.GUI.Rectangle(
+            rectangle.x + rectangle.width * 0.80,
+            rectangle.y + rectangle.height * 0.18,
+            rectangle.width * 0.16,
+            rectangle.height * 0.64,
+        )
+        color = (
+            AI4Animation.Color.GetColor(0.48, 0.80, 0.80)
+            if active
+            else AI4Animation.Color.GetColor(0.53, 0.56, 0.59)
+        )
+        rl.DrawRectangleRec(
+            badge.Screen().Tuple(),
+            AI4Animation.Color.GetColor(0.11, 0.15, 0.16)
+            if active
+            else AI4Animation.Color.GetColor(0.16, 0.17, 0.18),
+        )
+        AI4Animation.Draw.Text(
+            "ON" if active else "OFF",
+            badge.x + badge.width / 2.0,
+            badge.y + (badge.height - 0.009) / 2.0,
+            0.009,
+            color,
+            pivot=0.5,
+        )
 
 
 class Actor(Component):
-    def Start(self, params):
-        source_hierarchy = next((p for p in params if isinstance(p, Hierarchy)), None)
-        self.ModelPath = next((p for p in params if isinstance(p, str)), None)
-        bone_names = next((p for p in params if isinstance(p, (list, tuple))), None)
+    def __init__(self, model_path=None, bone_names=None, hierarchy=None):
+        self.ModelPath = model_path
+        self.SelectedBoneNames = bone_names
+        self.SourceHierarchy = hierarchy
+
+    def Start(self):
+        source_hierarchy = self.SourceHierarchy
+        bone_names = self.SelectedBoneNames
 
         if source_hierarchy is None and self.ModelPath is None:
             print("Error: Actor requires at least a Hierarchy or a model path.")
@@ -22,11 +102,11 @@ class Actor(Component):
         self.Model = None
         if self.ModelPath is not None:
             if self.ModelPath.lower().endswith(".fbx"):
-                from ai4animation.Import.FBXImporter import FBX
+                from ai4animation.Data.FBXImporter import FBX
 
                 self.Model = FBX.Create(self.ModelPath)
             else:
-                from ai4animation.Import.GLBImporter import GLB
+                from ai4animation.Data.GLBImporter import GLB
 
                 self.Model = GLB.Create(self.ModelPath)
 
@@ -54,7 +134,8 @@ class Actor(Component):
         if missing:
             raise ValueError(
                 f"Actor: selected bones {missing} absent from scene entities "
-                f"(full namespace has {len(self.NameToEntity)} entities)."
+                f"(full namespace has {len(self.NameToEntity)} entities): "
+                f"{self.GetSceneBoneNames()}"
             )
 
         hierarchy = (
@@ -68,6 +149,7 @@ class Actor(Component):
             root=self.Entity.GetTransform(),
             transforms=self.GetSceneTransforms(selected),
         )
+        self.BuildSyncMap()
 
     def Update(self):
         pass
@@ -78,9 +160,9 @@ class Actor(Component):
         )
         if self.ModelPath is not None:
             return entity.AddComponent(
-                Actor, self.ModelPath, self.Skeleton.Hierarchy.BoneNames
+                Actor(self.ModelPath, self.Skeleton.Hierarchy.BoneNames)
             )
-        return entity.AddComponent(Actor, self.Skeleton.Hierarchy)
+        return entity.AddComponent(Actor(hierarchy=self.Skeleton.Hierarchy))
 
     def GetBoneEntity(self, name):
         entity = self.NameToEntity.get(name)
@@ -113,7 +195,7 @@ class Actor(Component):
             if names is not None
             else [entity.Index for entity in self.Entities]
         )
-        AI4Animation.Scene.Transforms[indices] = values
+        AI4Animation.Scene.SetTransforms(indices, values)
 
     def GetSceneTransforms(self, names=None):
         indices = (
@@ -123,29 +205,88 @@ class Actor(Component):
         )
         return AI4Animation.Scene.Transforms[indices]
 
-    def SetScale(self, value, fk=True):
-        self.Entity.SetScale(value, fk=fk)
+    def BuildSyncMap(self):
+        pending = set(self.Entities)
+        entities = [self.Entity]
+        slots = {self.Entity: 0}
+        bones = {
+            name: index for index, name in enumerate(self.Skeleton.Hierarchy.BoneNames)
+        }
+        levels = []
+        passive_slots = []
+        passive_parents = []
 
-    def GetScale(self):
-        return self.Entity.GetScale()
+        while pending:
+            level = sorted(
+                (entity for entity in pending if entity.Parent in slots),
+                key=lambda entity: entity.Index,
+            )
+            if not level:
+                raise ValueError("Actor scene hierarchy contains a cycle.")
+            for entity in level:
+                slots[entity] = len(entities)
+                entities.append(entity)
 
-    def SyncToScene(self, bones=None, root=True):
-        if root:
-            self.Entity.SetTransform(self.Skeleton.Root)
-        for index in self.Skeleton.Hierarchy.GetBoneIndices(bones):
-            if not self.Skeleton.Hierarchy.IsValidBoneIndex(index):
-                continue
-            entity = self.NameToEntity.get(self.Skeleton.Hierarchy.BoneNames[index])
-            if entity is not None:
-                entity.SetTransform(self.Skeleton.GetTransforms(index))
+            mapped = [(slots[entity], bones.get(entity.Name)) for entity in level]
+            driven = [(slot, bone) for slot, bone in mapped if bone is not None]
+            passive = [slot for slot, bone in mapped if bone is None]
+            parents = [slots[entities[slot].Parent] for slot in passive]
+            levels.append(
+                (
+                    [slot for slot, _ in driven],
+                    [bone for _, bone in driven],
+                    passive,
+                    parents,
+                )
+            )
+            passive_slots.extend(passive)
+            passive_parents.extend(parents)
+            pending.difference_update(level)
 
-    def SyncFromScene(self, bones=None, root=True):
-        if root:
-            self.Skeleton.SetRoot(self.Entity.GetTransform())
-        for index in self.Skeleton.Hierarchy.GetBoneIndices(bones):
-            if not self.Skeleton.Hierarchy.IsValidBoneIndex(index):
-                continue
-            entity = self.NameToEntity.get(self.Skeleton.Hierarchy.BoneNames[index])
+        self._SyncIndices = [entity.Index for entity in entities]
+        self._SyncLevels = levels
+        self._SyncPassiveSlots = passive_slots
+        self._SyncPassiveParents = passive_parents
+        current = AI4Animation.Scene.Transforms[self._SyncIndices]
+        self._SyncLocals = Tensor.Copy(current)
+        self._CacheSyncLocals(current)
+
+    def _CacheSyncLocals(self, transforms):
+        if self._SyncPassiveSlots:
+            self._SyncLocals[self._SyncPassiveSlots] = Transform.TransformationTo(
+                transforms[self._SyncPassiveSlots],
+                transforms[self._SyncPassiveParents],
+            )
+        self._SyncScale = Tensor.Copy(self.Entity.GetScale())
+
+    def SyncToScene(self):
+        current = AI4Animation.Scene.Transforms[self._SyncIndices]
+        values = Tensor.Copy(current)
+        values[0] = self.Skeleton.Root
+
+        if (
+            self._SyncPassiveSlots
+            and not Tensor.All(self.Entity.GetScale() == self._SyncScale).item()
+        ):
+            self._CacheSyncLocals(current)
+
+        skeleton = self.Skeleton.GetTransforms()
+        for driven, bones, passive, parents in self._SyncLevels:
+            if driven:
+                values[driven] = skeleton[bones]
+            if passive:
+                values[passive] = Transform.TransformationFrom(
+                    self._SyncLocals[passive], values[parents]
+                )
+
+        AI4Animation.Scene.SetTransforms(self._SyncIndices, values)
+
+        # self.Entity.SetScale(self.Skeleton.GetScaleRatio(), fk=False)
+
+    def SyncFromScene(self):
+        self.Skeleton.SetRoot(self.Entity.GetTransform())
+        for index, name in enumerate(self.Skeleton.Hierarchy.BoneNames):
+            entity = self.NameToEntity.get(name)
             if entity is not None:
                 self.Skeleton.SetTransforms(entity.GetTransform(), index)
 
@@ -159,7 +300,7 @@ class Actor(Component):
             ent = stack.pop()
             idx = name_to_index.get(ent.Name)
             if idx is not None:
-                AI4Animation.Scene.Transforms[ent.Index] = Transforms[idx]
+                AI4Animation.Scene.SetTransforms(ent.Index, Transforms[idx])
             stack.extend(ent.Children)
 
     def CreateEntities(self, names, parents, transforms=None):
@@ -191,32 +332,31 @@ class Actor(Component):
                 entity.DrawHandle()
 
     def ShowMesh(self, value):
-        if self.SkinnedMesh is None:
+        if self.Mesh is None:
             return
         if value:
-            self.SkinnedMesh.Register()
+            self.Mesh.Register()
         else:
-            if AI4Animation.Standalone.RenderPipeline.HasModel(self.SkinnedMesh.Models):
-                self.SkinnedMesh.Unregister()
+            if AI4Animation.Standalone.RenderPipeline.HasModel(self.Mesh.Models):
+                self.Mesh.Unregister()
 
     def ToggleMesh(self):
-        if self.SkinnedMesh is None:
+        if self.Mesh is None:
             return
-        if AI4Animation.Standalone.RenderPipeline.HasModel(self.SkinnedMesh.Models):
-            self.SkinnedMesh.Unregister()
+        if AI4Animation.Standalone.RenderPipeline.HasModel(self.Mesh.Models):
+            self.Mesh.Unregister()
         else:
-            self.SkinnedMesh.Register()
+            self.Mesh.Register()
 
     def Standalone(self):
-        self.SkinnedMesh = None
+        self.Mesh = None
         self.Button_Mesh = None
 
         if self.Model is not None:
-            self.SkinnedMesh = AI4Animation.Standalone.CreateSkinnedMesh(
-                self, self.Model
+            self.Mesh = self.Entity.AddComponent(
+                AI4Animation.Standalone.CreateSkinnedMeshRenderer(self, self.Model)
             )
 
-        self.Canvas = AI4Animation.GUI.Canvas("Actor", 0.01, 0.3, 0.125, 0.25)
         tuples = [
             ("Button_Root", "Show Root"),
             ("Button_Skeleton", "Show Skeleton"),
@@ -231,24 +371,29 @@ class Actor(Component):
             ]
         )
 
-        for i, (button, text) in enumerate(tuples):
+        for button, text in tuples:
             setattr(
                 self,
                 button,
-                AI4Animation.GUI.Button(
-                    text,
-                    0.05,
-                    0.15 + i / (len(tuples) + 1),
-                    0.9,
-                    0.65 / len(tuples),
-                    False,
-                    True,
-                    self.Canvas,
-                ),
+                AI4Animation.GUI.Button(label=text, state=False),
             )
 
         if self.Button_Mesh is not None:
             self.Button_Mesh.Active = True
+
+    def GetInspectorControls(self):
+        return [
+            ActorVisibilityControl(button)
+            for button in (
+                self.Button_Root,
+                self.Button_Skeleton,
+                self.Button_Velocities,
+                self.Button_Mesh,
+                self.Button_Labels,
+                self.Button_Hierarchy,
+            )
+            if button is not None
+        ]
 
     def Draw(self):
         boneSize = 0.0175
@@ -275,15 +420,6 @@ class Actor(Component):
             self.Entity.DrawHierarchy()
 
     def GUI(self):
-        self.Canvas.GUI()
-        self.Button_Root.GUI()
-        self.Button_Skeleton.GUI()
-        self.Button_Velocities.GUI()
-        if self.Button_Mesh is not None:
-            self.Button_Mesh.GUI()
-        self.Button_Labels.GUI()
-        self.Button_Hierarchy.GUI()
-
         if self.Button_Labels.Active:
             AI4Animation.Draw.Text3D(
                 list(self.Skeleton.Hierarchy.BoneNames),
@@ -292,5 +428,9 @@ class Actor(Component):
                 AI4Animation.Color.BLACK,
             )
 
-        if self.Button_Mesh is not None and self.Button_Mesh.IsPressed():
+        if (
+            self.Button_Mesh is not None
+            and self.Button_Mesh.Canvas is not None
+            and self.Button_Mesh.IsPressed()
+        ):
             self.ToggleMesh()

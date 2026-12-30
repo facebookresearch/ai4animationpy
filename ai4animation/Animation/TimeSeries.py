@@ -7,13 +7,26 @@ from ai4animation.Math import Tensor
 
 
 class TimeSeries:
-    def __init__(self, start: float, end: float, samples: int):
+    def __init__(
+        self,
+        start: float,
+        end: float,
+        samples: int,
+        timescale: float = 1.0,
+    ):
+        if samples < 1:
+            raise ValueError("TimeSeries requires at least one sample.")
         self.Start = start
         self.End = end
-        self.Samples = [
-            Sample(i, Utility.Normalize(i, 0, samples - 1, start, end))
-            for i in range(samples)
-        ]
+        self.Timescale = timescale
+        self.Samples = (
+            [Sample(0, start)]
+            if samples == 1
+            else [
+                Sample(i, Utility.Normalize(i, 0, samples - 1, start, end))
+                for i in range(samples)
+            ]
+        )
 
     @property
     def SampleCount(self) -> int:
@@ -25,11 +38,11 @@ class TimeSeries:
 
     @property
     def DeltaTime(self) -> float:
-        return self.Window / (self.SampleCount - 1)
+        return 0.0 if self.SampleCount == 1 else self.Window / (self.SampleCount - 1)
 
     @property
     def MaximumFrequency(self) -> float:
-        return 0.5 * self.SampleCount / self.Window
+        return 0.0 if self.Window == 0.0 else 0.5 * self.SampleCount / self.Window
 
     @property
     def FirstSample(self):
@@ -44,6 +57,8 @@ class TimeSeries:
         return Tensor.LinSpace(self.Start, self.End, self.SampleCount)
 
     def GetSample(self, timestamp):
+        if self.SampleCount == 1:
+            return self.Samples[0]
         if timestamp < self.Start or timestamp > self.End:
             print(
                 "Given timestamp was "
@@ -66,10 +81,10 @@ class TimeSeries:
     # def GetSampleIndices(self, startIndex, endIndex):
     #     return Tensor.Arange(startIndex, endIndex, 1)
 
-    def SimulateTimestamps(self, timestamp=0.0, timescale=1.0):
+    def SimulateTimestamps(self, timestamp=0.0):
         return Tensor.LinSpace(
-            timestamp + timescale * self.Start,
-            timestamp + timescale * self.End,
+            timestamp + self.Start,
+            timestamp + self.End,
             self.SampleCount,
         )
 

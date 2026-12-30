@@ -17,7 +17,7 @@ class Program:
     def Start(self):
         entity = AI4Animation.Scene.AddEntity("Actor")
         model_path = os.path.join(ASSETS_PATH, "Model.glb")
-        self.Actor = entity.AddComponent(Actor, model_path, Definitions.FULL_BODY_NAMES)
+        self.Actor = entity.AddComponent(Actor(model_path, Definitions.FULL_BODY_NAMES))
         self.Actor.Entity.SetPosition(Vector3.Create(0, 0, 0))
 
     def Update(self):
@@ -33,8 +33,9 @@ class Program:
 
 
 def main():
-    AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)
+    AI4Animation(Program())
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

@@ -32,12 +32,13 @@ class Program:
             [
                 lambda x: RootModule(
                     x,
-                    Definitions.HipName,
-                    Definitions.LeftHipName,
-                    Definitions.RightHipName,
-                    Definitions.LeftShoulderName,
-                    Definitions.RightShoulderName,
-                    Definitions.NeckName,
+                    RootModule.Topology.Biped(
+                        Hip=Definitions.HipName,
+                        LeftHip=Definitions.LeftHipName,
+                        RightHip=Definitions.RightHipName,
+                        LeftShoulder=Definitions.LeftShoulderName,
+                        RightShoulder=Definitions.RightShoulderName,
+                    ),
                 ),
                 lambda x: MotionModule(x),
                 lambda x: ContactModule(
@@ -60,7 +61,7 @@ class Program:
         )
         bones = Definitions.FULL_BODY_NAMES
         editor.AddComponent(
-            MotionEditor, self.dataset, os.path.join(ASSETS_PATH, "Model.glb"), bones
+            MotionEditor(self.dataset, os.path.join(ASSETS_PATH, "Model.glb"), bones)
         )
 
         AI4Animation.Standalone.Camera.SetTarget(editor)
@@ -74,4 +75,5 @@ def main():
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

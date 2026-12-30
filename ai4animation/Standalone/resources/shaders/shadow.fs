@@ -4,13 +4,6 @@ precision highp float;
 in vec2 fragTexCoord;
 
 uniform sampler2D texture0;
-uniform float lightClipNear;
-uniform float lightClipFar;
-
-float LinearDepth(float depth, float near, float far)
-{
-    return (2.0 * near) / (far + near - depth * (far - near));
-}
 
 void main()
 {
@@ -18,6 +11,4 @@ void main()
     {
         discard;
     }
-
-    gl_FragDepth = LinearDepth(gl_FragCoord.z, lightClipNear, lightClipFar);
 }

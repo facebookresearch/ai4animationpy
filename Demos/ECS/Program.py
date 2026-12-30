@@ -37,7 +37,7 @@ class Program:
         self.Cube1 = AI4Animation.Standalone.Primitives.CreateCube(
             "Cube1", position=Vector3.Create(-1, 2, -2.5)
         )
-        self.Cube1.AddComponent(self.CustomBehavior1, 0.5, 1)
+        self.Cube1.AddComponent(self.CustomBehavior1(0.5, 1))
 
         self.Sphere = AI4Animation.Standalone.Primitives.CreateSphere(
             "Sphere", position=Vector3.Create(1, 2, -2.5)
@@ -46,7 +46,7 @@ class Program:
         self.Cube2 = AI4Animation.Standalone.Primitives.CreateCube(
             "Cube2", position=Vector3.Create(3, 2, -2.5)
         )
-        self.Cube2.AddComponent(self.CustomBehavior2, 0.25, 1)
+        self.Cube2.AddComponent(self.CustomBehavior2(0.25, 1))
 
         AI4Animation.Scene.PrintHierarchy()
 
@@ -60,9 +60,11 @@ class Program:
         AI4Animation.Scene.DrawHandles()
 
     class CustomBehavior1(Component):
-        def Start(self, params):
-            self.Amplitude = params[0]
-            self.Frequency = params[1]
+        def __init__(self, amplitude, frequency):
+            self.Amplitude = amplitude
+            self.Frequency = frequency
+
+        def Start(self):
             self.Position = self.Entity.GetPosition().copy()
 
         def Update(self):
@@ -79,9 +81,11 @@ class Program:
             )
 
     class CustomBehavior2(Component):
-        def Start(self, params):
-            self.Amplitude = params[0]
-            self.Frequency = params[1]
+        def __init__(self, amplitude, frequency):
+            self.Amplitude = amplitude
+            self.Frequency = frequency
+
+        def Start(self):
             self.Scale = self.Entity.GetScale().copy()
 
         def Update(self):
@@ -94,8 +98,9 @@ class Program:
 
 
 def main():
-    AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)
+    AI4Animation(Program())
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

@@ -48,7 +48,7 @@ float NonlinearDepth(float depth, float near, float far)
 void main()
 {
     // Unpack GBuffer
-    
+
     float depth = texture(gbufferDepth, fragTexCoord).r;
     if (depth == 1.0f) { discard; }
 
@@ -64,9 +64,9 @@ void main()
     float glossiness = normalAndGlossiness.w * 100.0f;
     float sunShadow = ssaoData.g;
     float ambientShadow = ssaoData.r;
-    
+
     // Compute lighting
-    
+
     vec3 eyeDir = normalize(fragPosition - camPos);
 
     vec3 lightSunColor = FromGamma(sunColor);
@@ -87,9 +87,9 @@ void main()
         pow(max(dot(fragNormal, lightSkyHalf), 0.0), glossiness);
 
     float groundFactorDiff = max(dot(fragNormal, skyDir), 0.0);
-    
+
     // Combine
-    
+
     vec3 ambient = ambientShadow * ambientStrength * lightSkyColor * albedo;
 
     vec3 diffuse = sunShadow * sunStrength * lightSunColor * albedo * sunFactorDiff +
@@ -99,11 +99,10 @@ void main()
     float specular = sunShadow * sunStrength * sunFactorSpec + skyStrength * skyFactorSpec;
 
     vec3 final = diffuse + ambient + specular;
-    
+
     finalColor = vec4(ToGamma(exposure * final), 1.0f);
     //finalColor = vec4(ToGamma(vec3(ambientShadow, ambientShadow, ambientShadow)), 1.0f);
     //finalColor = vec4(ToGamma(vec3(sunShadow, sunShadow, sunShadow)), 1.0f);
     //finalColor = vec4(ToGamma(vec3(specular, specular, specular)), 1.0f);
     gl_FragDepth = NonlinearDepth(depth, camClipNear, camClipFar);
 }
-

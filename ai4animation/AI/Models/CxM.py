@@ -1,5 +1,7 @@
 # (c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.
 
+import pickle
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -37,15 +39,19 @@ class Model(nn.Module):
         self,
         prior,
         sampler,
+        legacy_sampling=False,
     ):
         super(Model, self).__init__()
         self.Prior = prior
         self.Sampler = sampler
+        self.LegacySampling = legacy_sampling
 
     def input_dim(self):
         return self.Sampler.input_dim()
 
     def forward(self, x, iterations=1, sample=False):
+        if getattr(self, "LegacySampling", False):
+            sample = _legacy_noise(x, self.Sampler, sample)
         return self.Prior(self.Sampler(x, iterations, sample))
 
     def learn(self, input, output, update_statistics):
@@ -414,6 +420,75 @@ class MotionModel(Model):
         )
 
 
+def _legacy_noise(x, sampler, sample):
+    if sample is False:
+        return torch.zeros(x.shape[0], sampler.Codebook.Size, device=x.device)
+    if sample is True:
+        return torch.rand(x.shape[0], sampler.Codebook.Size, device=x.device)
+    return sample
+
+
+class _LegacyModel(Model):
+    def forward(self, x, iterations=1, sample=False):
+        # Preserve the original whole-model sampling convention for saved models.
+        return super().forward(x, iterations, _legacy_noise(x, self.Sampler, sample))
+
+
+class _LegacySampler(Sampler):
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        if "Projector" in self._modules:
+            if "Estimator" in self._modules:
+                raise ValueError("Legacy sampler contains both Projector and Estimator")
+            self._modules["Estimator"] = self._modules.pop("Projector")
+        if "Estimator" not in self._modules:
+            raise ValueError("Legacy sampler has no Projector or Estimator")
+
+
+class _CheckpointUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if module == "ai4animation.AI.Models.CodebookMatching":
+            classes = {
+                "Model": _LegacyModel,
+                "DenseModel": _LegacyModel,
+                "SequentialModel": _LegacyModel,
+                "Prior": Prior,
+                "DensePrior": VanillaPrior,
+                "SequentialPrior": MotionPrior,
+                "Sampler": _LegacySampler,
+            }
+            if name not in classes:
+                raise pickle.UnpicklingError(
+                    f"Unsupported legacy checkpoint class: {name}"
+                )
+            return classes[name]
+        return super().find_class(module, name)
+
+
+class _CheckpointPickle:
+    Unpickler = _CheckpointUnpickler
+    load = staticmethod(pickle.load)
+
+
+def load_checkpoint(path, *, map_location=None):
+    """Load a trusted CxM or legacy checkpoint without the retired model module.
+
+    Like torch.load(weights_only=False), this can execute checkpoint pickle code.
+    Only use it with trusted files. Original trained submodules and weights are
+    retained; legacy samplers only rename their registered Projector to Estimator.
+    """
+    from ai4animation.AI.NeuralNetwork import NeuralNetwork
+
+    return NeuralNetwork.LoadModel(
+        path,
+        trusted=True,
+        useConfiguredDevice=False,
+        mapLocation=map_location,
+        pickleModule=_CheckpointPickle,
+        evalMode=False,
+    ).TorchModel
+
+
 ####################################################################################################
 ####################################################################################################
 ####################################################################################################
@@ -422,6 +497,8 @@ class MotionModel(Model):
 ####################################################################################################
 ####################################################################################################
 def ToyExample1():
+    from ai4animation import Generators, Plotting
+
     # Toy Example Code
     FEATURES = 10
     SEQUENCE_LENGTH = 1
@@ -477,14 +554,8 @@ def ToyExample1():
 
     min = 1.0
     max = 4.0
-    scale = 1.0
-    steepness = [0, 1, 2, 3, 4, 5]
-    plots_global = plt.subplots(1, 3, figsize=(9, 3))
-    plots_steps = plt.subplots(
-        len(steepness),
-        ITERATIONS + 1,
-        figsize=(int(scale * ITERATIONS + 1), int(scale * len(steepness))),
-    )
+    figure = Plotting.CreateFigure(figsize=(9, 3))
+    axes = figure.subplots(1, 3)
     for e in range(1, EPOCH_COUNT + 1, 1):
         print("Epoch", e)
         for i in range(0, BATCH_COUNT):
@@ -501,7 +572,6 @@ def ToyExample1():
             loss_history.Add(loss)
 
             # PLOTTING
-            plt.ion()
             if i % DRAW_INTERVAL == 0:
                 model.eval()
                 with torch.no_grad():
@@ -513,7 +583,6 @@ def ToyExample1():
                     )
                     Yrec = model.Prior.reconstruct(Ytrue, sample=True)
 
-                    fig, axes = plots_global
                     Plotting.PlotFunctions(
                         axes[0],
                         Ytrue.detach().flatten(start_dim=1),
@@ -555,10 +624,7 @@ def ToyExample1():
                     #         )
 
                 model.train()
-                plt.tight_layout()
-                plt.show()
-                plt.gcf().canvas.draw()
-                plt.gcf().canvas.start_event_loop(1e-1)
+                Plotting.RefreshFigure(figure, tight_layout=True)
 
 
 ####################################################################################################
@@ -569,6 +635,8 @@ def ToyExample1():
 ####################################################################################################
 ####################################################################################################
 def ToyExample2():
+    from ai4animation import Generators, Plotting
+
     # Toy Example Code
     INPUT_DIM = 1
     OUTPUT_DIM = 2
@@ -605,7 +673,8 @@ def ToyExample2():
     min = -1.25
     max = 2.5
     noise = 0.05
-    plots_global = plt.subplots(1, 3, figsize=(9, 3))
+    figure = Plotting.CreateFigure(figsize=(9, 3))
+    axes = figure.subplots(1, 3)
     for e in range(1, EPOCH_COUNT + 1, 1):
         print("Epoch", e)
         for i in range(0, BATCH_COUNT):
@@ -622,7 +691,6 @@ def ToyExample2():
             loss_history.Add(loss)
 
             # PLOTTING
-            plt.ion()
             if i % DRAW_INTERVAL == 0:
                 model.eval()
                 with torch.no_grad():
@@ -638,7 +706,6 @@ def ToyExample2():
                     )
                     Yrec = model.Prior.reconstruct(Ytrue, sample=True)
 
-                    fig, axes = plots_global
                     Plotting.PlotScatter(
                         axes[0],
                         Ytrue.detach().reshape(-1, 2),
@@ -667,15 +734,9 @@ def ToyExample2():
                     )
 
                 model.train()
-                plt.tight_layout()
-                plt.show()
-                plt.gcf().canvas.draw()
-                plt.gcf().canvas.start_event_loop(1e-1)
+                Plotting.RefreshFigure(figure, tight_layout=True)
 
 
 if __name__ == "__main__":
-    import matplotlib.pyplot as plt
-    from ai4animation import Generators, Plotting
-
     # ToyExample1()
     ToyExample2()

@@ -54,53 +54,71 @@ class AdamW(Optimizer):
             loss = closure()
 
         for group in self.param_groups:
-            for p in group["params"]:
-                if p.grad is None:
-                    continue
-                grad = p.grad.data
-                if grad.is_sparse:
-                    raise RuntimeError(
-                        "Adam does not support sparse gradients, please consider SparseAdam instead"
-                    )
-                amsgrad = group["amsgrad"]
+            self._StepGroup(group)
+        return loss
 
-                state = self.state[p]
-
-                # State initialization
-                if len(state) == 0:
-                    state["step"] = 0
-                    # Exponential moving average of gradient values
-                    state["exp_avg"] = torch.zeros_like(p.data)
-                    # Exponential moving average of squared gradient values
-                    state["exp_avg_sq"] = torch.zeros_like(p.data)
-                    if amsgrad:
-                        # Maintains max of all exp. moving avg. of sq. grad. values
-                        state["max_exp_avg_sq"] = torch.zeros_like(p.data)
-
-                exp_avg, exp_avg_sq = state["exp_avg"], state["exp_avg_sq"]
-                if amsgrad:
-                    max_exp_avg_sq = state["max_exp_avg_sq"]
-                beta1, beta2 = group["betas"]
-
-                state["step"] += 1
-
-                # Decay the first and second moment running average coefficient
-                exp_avg.mul_(beta1).add_(grad, alpha=1 - beta1)
-                exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
-                if amsgrad:
-                    # Maintains the maximum of all 2nd moment running avg. till now
-                    torch.max(max_exp_avg_sq, exp_avg_sq, out=max_exp_avg_sq)
-                    # Use the max. for normalizing running avg. of gradient
-                    denom = max_exp_avg_sq.sqrt().add_(group["eps"])
-                else:
-                    denom = exp_avg_sq.sqrt().add_(group["eps"])
-
-                bias_correction1 = 1 - beta1 ** state["step"]
-                bias_correction2 = 1 - beta2 ** state["step"]
-                step_size = group["lr"] * math.sqrt(bias_correction2) / bias_correction1
-
-                p.data.mul_(1 - group["weight_decay"]).addcdiv_(
-                    exp_avg, denom, value=-step_size
+    def _StepGroup(self, group):
+        beta1, beta2 = group["betas"]
+        amsgrad = group["amsgrad"]
+        batches = {}
+        for parameter in group["params"]:
+            if parameter.grad is None:
+                continue
+            weights = parameter.data
+            grad = parameter.grad.data
+            if grad.is_sparse:
+                raise RuntimeError(
+                    "Adam does not support sparse gradients, please consider SparseAdam instead"
                 )
 
-        return loss
+            state = self.state[parameter]
+            if not state:
+                state["step"] = 0
+                state["exp_avg"] = torch.zeros_like(weights)
+                state["exp_avg_sq"] = torch.zeros_like(weights)
+                if amsgrad:
+                    state["max_exp_avg_sq"] = torch.zeros_like(weights)
+
+            state["step"] += 1
+            step = state["step"]
+            avg, avgSq = state["exp_avg"], state["exp_avg_sq"]
+            if (
+                not amsgrad
+                and weights.is_cuda
+                and weights.dtype == torch.float32
+                and isinstance(step, int)
+            ):
+                # Missing gradients can leave parameters at different step counts.
+                key = (weights.device, step)
+                if key not in batches:
+                    batches[key] = ([], [], [], [])
+                parameters, gradients, averages, squares = batches[key]
+                parameters.append(weights)
+                gradients.append(grad)
+                averages.append(avg)
+                squares.append(avgSq)
+                continue
+
+            avg.mul_(beta1).add_(grad, alpha=1 - beta1)
+            avgSq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)
+            variance = avgSq
+            if amsgrad:
+                variance = state["max_exp_avg_sq"]
+                torch.max(variance, avgSq, out=variance)
+            denom = variance.sqrt().add_(group["eps"])
+            stepSize = group["lr"] * math.sqrt(1 - beta2**step) / (1 - beta1**step)
+            weights.mul_(1 - group["weight_decay"]).addcdiv_(
+                avg, denom, value=-stepSize
+            )
+
+        for (_, step), (parameters, gradients, averages, squares) in batches.items():
+            # Keep AdamWR's decay and epsilon placement rather than using stock AdamW.
+            torch._foreach_mul_(averages, beta1)
+            torch._foreach_add_(averages, gradients, alpha=1 - beta1)
+            torch._foreach_mul_(squares, beta2)
+            torch._foreach_addcmul_(squares, gradients, gradients, value=1 - beta2)
+            denom = torch._foreach_sqrt(squares)
+            torch._foreach_add_(denom, group["eps"])
+            stepSize = group["lr"] * math.sqrt(1 - beta2**step) / (1 - beta1**step)
+            torch._foreach_mul_(parameters, 1 - group["weight_decay"])
+            torch._foreach_addcdiv_(parameters, averages, denom, value=-stepSize)

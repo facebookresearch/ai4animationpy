@@ -20,27 +20,28 @@ class Program:
     def Start(self):
         glb_motion = Motion.LoadFromGLB(self.Path, names=Definitions.FULL_BODY_NAMES)
         # glb_motion.SaveToNPZ(glb_motion.Name)
-        # npz_motion = Motion.LoadFromNPZ(glb_motion.Name)
+        # npz_motion = Motion.Load(glb_motion.Name)
         self.Motion = glb_motion
         self.Mirror = False
 
         self.Pose = None
 
         self.Actor = AI4Animation.Scene.AddEntity("Actor").AddComponent(
-            Actor,
-            os.path.join(ASSETS_PATH, "Model.glb"),
-            Definitions.FULL_BODY_NAMES,
+            Actor(
+                os.path.join(ASSETS_PATH, "Model.glb"),
+                Definitions.FULL_BODY_NAMES,
+            )
         )
 
     def Update(self):
         timestamp = Time.TotalTime % self.Motion.TotalTime
-        self.Pose = self.Motion.GetBoneTransformations(
+        self.Pose = self.Motion.GetTransforms(
             timestamps=timestamp, mirrored=self.Mirror
         )
         self.Actor.Skeleton.SetTransforms(
-            self.Motion.GetBoneTransformations(
+            self.Motion.GetTransforms(
                 timestamps=timestamp,
-                bone_names_or_indices=list(self.Actor.Skeleton.Hierarchy.BoneNames),
+                bones=list(self.Actor.Skeleton.Hierarchy.BoneNames),
                 mirrored=self.Mirror,
             )
         )
@@ -58,4 +59,5 @@ def main():
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

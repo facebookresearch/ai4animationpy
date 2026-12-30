@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pyray as pr
 import raylib as rl
-from ai4animation import AI4Animation, Utility
+from ai4animation import AI4Animation
 from ai4animation.Math import Rotation, Vector3
 
 THIS_DIR = Path(__file__).resolve().parent
@@ -338,6 +338,14 @@ def GetMousePositionOnScreen():  # Get mouse position XY in screen space
     return (position.x, position.y)
 
 
+def IsLeftMouseButtonPressed():
+    return rl.IsMouseButtonPressed(rl.MOUSE_BUTTON_LEFT)
+
+
+def IsMouseOverRectangle(rectangle):
+    return rl.CheckCollisionPointRec(rl.GetMousePosition(), rectangle)
+
+
 def GetMouseDeltaOnScreen():  # Get mouse delta XY in screen space
     position = rl.GetMouseDelta()
     return (position.x, position.y)
@@ -347,18 +355,36 @@ def GetWorldPositionOnScreen(position, camera):
     return Vector3.FromRayLib(rl.GetWorldToScreen(position.tolist(), camera))
 
 
-def GetMousePositionInWorld(camera):
+def IsMouseBlocked():
+    return AI4Animation.GUI is not None and AI4Animation.GUI.IsMouseBlocked()
+
+
+def GetMouseRayInWorld(camera):
+    if IsMouseBlocked():
+        return None, None
     ray = rl.GetScreenToWorldRay(rl.GetMousePosition(), camera)
-    size = 25
-    a = (-size, 0, -size)
-    b = (-size, 0, size)
-    c = (size, 0, size)
-    d = (size, 0, -size)
-    info = rl.GetRayCollisionQuad(ray, a, b, c, d)
-    return Vector3.FromRayLib(info.point)
+    return Vector3.FromRayLib(ray.position), Vector3.FromRayLib(ray.direction)
+
+
+def GetMousePositionInWorld(camera):
+    origin, direction = GetMouseRayInWorld(camera)
+    if origin is None:
+        return None
+    vertical = float(direction[1])
+    if abs(vertical) < 1e-8:
+        return None
+    distance = -float(origin[1]) / vertical
+    if distance < 0.0:
+        return None
+    point = origin + distance * direction
+    return (
+        point if abs(float(point[0])) <= 25.0 and abs(float(point[2])) <= 25.0 else None
+    )
 
 
 def GetMousePositionInSpace(camera, space):
+    if IsMouseBlocked():
+        return Vector3.Zero()
     ray = rl.GetScreenToWorldRay(rl.GetMousePosition(), camera.Camera)
     size = 25
     r = camera.Entity.GetRotation()
@@ -470,10 +496,11 @@ def DrawKeySet(x, y, scale, keySet):
             size = outer - 2 * border
             color = pr.LIGHTGRAY if value else pr.GRAY
             pr.draw_rectangle_rounded([pos_x, pos_y, size, size], 0.2, 10, color)
-            text = Utility.ToBytes(chr(key))
+            text = chr(key)
             size = int(outer / 2)
-            w = rl.MeasureText(text, size)
-            h = size
+            measurement = AI4Animation.Font.Measure(text, size)
+            w = measurement.x
+            h = measurement.y
             pos_x = x + (outer + spacing) * i + outer / 2 - w / 2
             pos_y = y + (outer + spacing) * j + outer / 2 - h / 2
-            rl.DrawText(text, int(pos_x), int(pos_y), size, rl.BLACK)
+            AI4Animation.Font.Draw(text, int(pos_x), int(pos_y), size, rl.BLACK)

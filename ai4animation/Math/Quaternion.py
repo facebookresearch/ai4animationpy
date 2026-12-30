@@ -148,12 +148,12 @@ def FromMatrix(R):
     t2 = 1.0 - r11 + r22 - r33
     t3 = 1.0 - r11 - r22 + r33
 
-    # Pivot scale s_i = 4 * pivot_component for each case. Clamp to EPS so the
-    # divisions in non-selected branches don't produce NaN/Inf.
-    s0 = Tensor.Maximum(2.0 * Tensor.Sqrt(Tensor.Maximum(t0, 0.0)), Tensor.EPS)
-    s1 = Tensor.Maximum(2.0 * Tensor.Sqrt(Tensor.Maximum(t1, 0.0)), Tensor.EPS)
-    s2 = Tensor.Maximum(2.0 * Tensor.Sqrt(Tensor.Maximum(t2, 0.0)), Tensor.EPS)
-    s3 = Tensor.Maximum(2.0 * Tensor.Sqrt(Tensor.Maximum(t3, 0.0)), Tensor.EPS)
+    # Keep the unused branches finite, including their square-root gradients.
+    minimum = (Tensor.EPS / 2.0) ** 2
+    s0 = 2.0 * Tensor.Sqrt(Tensor.Clamp(t0, minimum, None))
+    s1 = 2.0 * Tensor.Sqrt(Tensor.Clamp(t1, minimum, None))
+    s2 = 2.0 * Tensor.Sqrt(Tensor.Clamp(t2, minimum, None))
+    s3 = 2.0 * Tensor.Sqrt(Tensor.Clamp(t3, minimum, None))
 
     # Case 0: w is the pivot.
     w0 = 0.25 * s0

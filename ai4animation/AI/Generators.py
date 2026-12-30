@@ -84,12 +84,31 @@ def GradientAmbiguousSineFunctions(samples, resolution, min=0.0, max=1.0):
     return X, Y
 
 
-def OneMoon(samples, noise):
+def AmbiguousForkTrajectories(samples, resolution, min=0.5, max=1.5):
+    if samples <= 0 or samples % 2 != 0:
+        raise ValueError("samples must be a positive even number")
+    if resolution < 2:
+        raise ValueError("resolution must be at least two")
+    if max < min:
+        raise ValueError("max must be greater than or equal to min")
+
+    amplitudes = (max - min) * torch.rand(samples // 2, 1) + min
+    inputs = amplitudes.repeat_interleave(2, dim=0)
+    labels = torch.arange(samples, dtype=torch.long) % 2
+    signs = 1.0 - 2.0 * labels.to(inputs.dtype)
+
+    times = torch.linspace(-1.0, 1.0, steps=resolution)
+    progress = times.clamp(0.0, 1.0)
+    fork = progress.square() * (3.0 - 2.0 * progress)
+    x = times.reshape(1, resolution, 1).expand(samples, -1, -1)
+    y = inputs[:, None, :] * signs[:, None, None] * fork.reshape(1, resolution, 1)
+    return inputs, torch.cat((x, y), dim=-1), labels
+
+
+def OneMoons(samples, noise):
     X, Y = make_moons(n_samples=2 * samples, noise=noise)
-    X = X[Y == 0]
-    Y = Y[Y == 0]
-    X = torch.from_numpy(X).to(torch.float32)
-    Y = torch.from_numpy(Y).to(torch.float32)
+    X = torch.from_numpy(X[Y == 0]).to(torch.float32)
+    Y = torch.from_numpy(Y[Y == 0]).to(torch.float32)
     return X, Y
 
 

@@ -29,37 +29,39 @@ class Program:
         editor = AI4Animation.Scene.AddEntity("MotionEditor")
 
         editor.AddComponent(
-            MotionEditor,
-            Dataset(
-                os.path.join(ASSETS_PATH, "Motions"),
-                [
-                    lambda x: RootModule(
-                        x,
-                        Definitions.HipName,
-                        Definitions.LeftHipName,
-                        Definitions.RightHipName,
-                        Definitions.LeftShoulderName,
-                        Definitions.RightShoulderName,
-                        Definitions.NeckName,
-                    ),
-                    lambda x: MotionModule(x),
-                    lambda x: ContactModule(
-                        x,
-                        [
-                            (Definitions.LeftAnkleName, 0.25, 0.02),
-                            (Definitions.LeftBallName, 0.25, 0.01),
-                            (Definitions.RightAnkleName, 0.25, 0.02),
-                            (Definitions.RightBallName, 0.25, 0.01),
-                        ],
-                    ),
-                    lambda x: GuidanceModule(x),
-                    lambda x: MirrorModule(
-                        x, Vector3.Axis.ZPositive, Vector3.Create(0, 0, 180)
-                    ),
-                ],
-            ),
-            os.path.join(ASSETS_PATH, "Model.glb"),
-            Definitions.FULL_BODY_NAMES,
+            MotionEditor(
+                Dataset(
+                    os.path.join(ASSETS_PATH, "Motions"),
+                    [
+                        lambda x: RootModule(
+                            x,
+                            RootModule.Topology.Biped(
+                                Hip=Definitions.HipName,
+                                LeftHip=Definitions.LeftHipName,
+                                RightHip=Definitions.RightHipName,
+                                LeftShoulder=Definitions.LeftShoulderName,
+                                RightShoulder=Definitions.RightShoulderName,
+                            ),
+                        ),
+                        lambda x: MotionModule(x),
+                        lambda x: ContactModule(
+                            x,
+                            [
+                                (Definitions.LeftAnkleName, 0.25),
+                                (Definitions.LeftBallName, 0.25),
+                                (Definitions.RightAnkleName, 0.25),
+                                (Definitions.RightBallName, 0.25),
+                            ],
+                        ),
+                        lambda x: GuidanceModule(x),
+                        lambda x: MirrorModule(
+                            x, Vector3.Axis.ZPositive, Vector3.Create(0, 0, 180)
+                        ),
+                    ],
+                ),
+                os.path.join(ASSETS_PATH, "Model.glb"),
+                Definitions.FULL_BODY_NAMES,
+            )
         )
 
         AI4Animation.Standalone.Camera.SetTarget(editor)
@@ -73,4 +75,5 @@ def main():
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

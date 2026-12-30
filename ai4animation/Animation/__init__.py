@@ -1,27 +1,21 @@
 # (c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.
 
-from . import (
-    ContactModule,
-    Dataset,
-    GuidanceModule,
-    Hierarchy,
-    Module,
-    Motion,
-    MotionModule,
-    RootModule,
-    Skeleton,
-    TimeSeries,
-)
+from . import FABRIK, Hierarchy, Skeleton, TimeSeries
 
 __all__ = [
     "Hierarchy",
-    "Motion",
     "Skeleton",
     "TimeSeries",
+    "FABRIK",
+    # The parent package initializes these compatibility exports.
+    "Motion",
+    "Dataset",
     "Module",
     "RootModule",
     "MotionModule",
+    "MirrorModule",
     "ContactModule",
+    "ClassificationModule",
     "GuidanceModule",
-    "Dataset",
+    "Navigation",
 ]

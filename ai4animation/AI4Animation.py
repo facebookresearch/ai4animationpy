@@ -2,13 +2,14 @@
 
 """Core application class managing the update loop, rendering, and module loading."""
 
+import argparse
 import os
 import sys
 import time
 from enum import Enum
 
-from ai4animation import Scene, Time, Utility
-from ai4animation.Profiler import Profiler as RuntimeProfiler
+from ai4animation import Time, Utility
+from ai4animation.Profiler import Profiler
 
 
 class AI4Animation:
@@ -36,35 +37,44 @@ class AI4Animation:
     def IsManual():
         return AI4Animation.RunMode == AI4Animation.Mode.MANUAL
 
-    def DetermineRunMode():
-        if AI4Animation.HasDisplay():
-            return AI4Animation.Mode.STANDALONE
+    def __init__(self, program, mode=None, profiler=None):  # noqa: C901
+        hasDisplay = AI4Animation.HasDisplay()
+        if hasDisplay:
+            defaultMode = self.Mode.STANDALONE
         else:
-            return AI4Animation.Mode.HEADLESS
+            defaultMode = self.Mode.HEADLESS
 
-    def __init__(self, program, mode=None, profiler=None):
+        if mode is None:
+            if ApplicationArgumentParser.ModeRequested is not None:
+                mode = self.Mode[ApplicationArgumentParser.ModeRequested]
+            else:
+                mode = defaultMode
+
+        if mode == self.Mode.STANDALONE and not hasDisplay:
+            raise RuntimeError(
+                "Standalone mode requires a display. Use --headless or --manual instead."
+            )
+
         AI4Animation.Program = program
-        AI4Animation.RunMode = (
-            mode if mode is not None else AI4Animation.DetermineRunMode()
-        )
-        AI4Animation.Profiler = RuntimeProfiler() if profiler is True else profiler
+        AI4Animation.RunMode = mode
+        if profiler is None:
+            profiler = ApplicationArgumentParser.ProfileRequested
+        AI4Animation.Profiler = Profiler() if profiler else None
+
+        from ai4animation.Scene import Scene
 
         AI4Animation.Standalone = None
-        AI4Animation.Scene = Scene.Scene()
+        AI4Animation.Scene = Scene()
         AI4Animation.Draw = None
         AI4Animation.GUI = None
         AI4Animation.Color = None
+        AI4Animation.Font = None
 
         # Load Standalone
         if AI4Animation.RunMode == self.Mode.STANDALONE:
             Utility.LoadModule(
                 os.path.dirname(__file__) + "/Standalone/Standalone.py"
             ).Standalone()
-
-        # Initialize Scene
-        if AI4Animation.RunMode == self.Mode.STANDALONE:
-            if hasattr(AI4Animation.Scene, "Standalone"):
-                AI4Animation.Scene.Standalone()
 
         # Initialize Program
         if hasattr(AI4Animation.Program, "Start"):
@@ -107,7 +117,6 @@ class AI4Animation:
 
     @staticmethod
     def __DRAW__():
-        # Refactor depth rendering
         if AI4Animation.Standalone is not None:
             AI4Animation.Draw.SetDepthRendering(False)
             AI4Animation.Scene.Draw()
@@ -132,20 +141,82 @@ class AI4Animation:
             return user32.GetSystemMetrics(80) > 0
 
         if sys.platform == "darwin":
-            # macOS: a desktop session always has a display unless SSH-only.
-            # Use Quartz if available; otherwise assume yes.
             try:
                 import ctypes
 
-                from Quartz import CGGetActiveDisplayList  # type: ignore
-
+                graphics = ctypes.CDLL(
+                    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+                )
+                graphics.CGGetActiveDisplayList.argtypes = [
+                    ctypes.c_uint32,
+                    ctypes.POINTER(ctypes.c_uint32),
+                    ctypes.POINTER(ctypes.c_uint32),
+                ]
+                graphics.CGGetActiveDisplayList.restype = ctypes.c_int32
                 max_displays = 16
                 active = (ctypes.c_uint32 * max_displays)()
                 count = ctypes.c_uint32(0)
-                CGGetActiveDisplayList(max_displays, active, ctypes.byref(count))
+                graphics.CGGetActiveDisplayList(
+                    max_displays, active, ctypes.byref(count)
+                )
                 return count.value > 0
-            except ImportError:
+            except OSError:
                 return True
 
         # Linux / *nix: rely on environment variables set by the display server
         return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+class ApplicationArgumentParser(argparse.ArgumentParser):
+    """Argument parser with AI4Animation's shared runtime flags."""
+
+    ProfileRequested = False
+    ModeRequested = None
+    ModeFlags = ("standalone", "headless", "manual")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if "--profile" not in self._option_string_actions:
+            self.add_argument(
+                "--profile",
+                action="store_true",
+                dest="_ai4animation_profile",
+                default=argparse.SUPPRESS,
+                help="Enable periodic AI4Animation cProfile statistics",
+            )
+        if any(
+            f"--{mode}" not in self._option_string_actions for mode in self.ModeFlags
+        ):
+            modes = self.add_mutually_exclusive_group()
+            for mode in self.ModeFlags:
+                if f"--{mode}" not in self._option_string_actions:
+                    modes.add_argument(
+                        f"--{mode}",
+                        action="store_true",
+                        dest=f"_ai4animation_{mode}",
+                        default=argparse.SUPPRESS,
+                        help=f"Run AI4Animation in {mode} mode",
+                    )
+
+    def parse_known_args(self, args=None, namespace=None):
+        parsed, remaining = super().parse_known_args(args, namespace)
+        requested_modes = [
+            mode.upper()
+            for mode in self.ModeFlags
+            if getattr(parsed, f"_ai4animation_{mode}", False)
+        ]
+        if len(requested_modes) > 1:
+            self.error(
+                "Only one of --standalone, --headless, or --manual may be specified"
+            )
+        ApplicationArgumentParser.ModeRequested = (
+            requested_modes[0] if requested_modes else None
+        )
+        # Suppressed defaults preserve a parent parser's flags across subcommands.
+        ApplicationArgumentParser.ProfileRequested = getattr(
+            parsed, "_ai4animation_profile", False
+        )
+        return parsed, remaining
+
+
+AI4Animation.ArgumentParser = ApplicationArgumentParser

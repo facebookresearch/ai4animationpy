@@ -7,6 +7,7 @@ from collections import deque
 
 import matplotlib.pyplot as plt
 from ai4animation.AI.Library.Statistics import WelfordStatistics
+from ai4animation.AI4Animation import AI4Animation
 from sklearn.decomposition import PCA
 
 
@@ -150,16 +151,20 @@ class LossHistory:
         drawWait=1e-3,
         yScale="linear",
     ):
-        warnings.filterwarnings(
-            "ignore",
-            message="Attempt to set non-positive ylim on a log-scaled axis will be ignored.",
+        """Track losses only in standalone mode."""
+        self.Enabled = (
+            getattr(AI4Animation, "RunMode", None) == AI4Animation.Mode.STANDALONE
         )
-        if ax is None and drawInterval is not None:
+        if self.Enabled:
+            warnings.filterwarnings(
+                "ignore",
+                message="Attempt to set non-positive ylim on a log-scaled axis will be ignored.",
+            )
+        self.ax = ax if self.Enabled else None
+        self.figure = self.ax.figure if self.ax is not None else None
+        if self.Enabled and ax is None and drawInterval is not None:
             self.figure = CreateFigure(title, figsize=(10, 5))
             self.ax = self.figure.subplots()
-        else:
-            self.ax = ax
-            self.figure = ax.figure if ax is not None else None
         self.Title = title
         self.Horizon = horizon
         self.CumulativeHorizon = cumulativeHorizon
@@ -178,6 +183,8 @@ class LossHistory:
             plt.close(self.figure)
 
     def Add(self, dict):  # Dictionary contains tuples of (value, label)
+        if not self.Enabled:
+            return
         if self.DrawInterval is None:
             for name, value in dict.items():
                 if name not in self.Running:
@@ -218,7 +225,7 @@ class LossHistory:
                 self.Draw()
 
     def Draw(self):
-        if self.DrawInterval is None:
+        if not self.Enabled or self.DrawInterval is None:
             return
         self.ax.cla()
         self.ax.set_title(self.Title)
@@ -251,6 +258,8 @@ class LossHistory:
             return self.Functions[label][1][-1]
 
     def Print(self, digits=5, reset=True, end="\n"):
+        if not self.Enabled:
+            return
         if self.DrawInterval is None:
             output = ""
             for name, statistics in self.Running.items():

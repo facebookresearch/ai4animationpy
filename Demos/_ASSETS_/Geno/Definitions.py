@@ -1,5 +1,5 @@
-# Copyright (c) Meta Platforms, Inc. and affiliates.
-# RootName = "body_world"
+# (c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.
+
 HipName = "Hips"
 NeckName = "Neck"
 HeadName = "Head"

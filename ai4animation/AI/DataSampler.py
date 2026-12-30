@@ -9,6 +9,7 @@ from concurrent.futures import as_completed, ThreadPoolExecutor
 
 import numpy as np
 from ai4animation import Utility
+from ai4animation.Data.Motion import Motion
 from tqdm import tqdm
 
 
@@ -77,7 +78,7 @@ class DataSampler:
         with ThreadPoolExecutor(max_workers=self.NumWorkers) as executor:
             # Submit all tasks with their indices
             future_to_index = {
-                executor.submit(self.Dataset.LoadMotion, i): i
+                executor.submit(self.LoadTimestamps, i): i
                 for i in range(len(self.Dataset))
             }
 
@@ -85,11 +86,8 @@ class DataSampler:
                 total=len(self.Dataset), desc="Loading motions", unit="file"
             ) as pbar:
                 for future in as_completed(future_to_index):
-                    index = future_to_index[future]
-                    motion = future.result()
-                    self.Timestamps[index] = motion.GetTimestamps(
-                        self.Framerate, self.StartPadding, self.EndPadding
-                    )
+                    index = future_to_index.pop(future)
+                    self.Timestamps[index] = future.result()
                     pbar.update(1)
 
         self.Samples = sum([len(t) for t in self.Timestamps])
@@ -97,6 +95,11 @@ class DataSampler:
         print(f"Training Samples: {self.TrainingSamples} / {self.Samples}")
         print(f"Training Batches: {self.BatchCount} @ {self.BatchSize}")
         print(f"Motion Duration: {self.Duration(self.TrainingSamples)}")
+
+    def LoadTimestamps(self, index):
+        return Motion.Load(self.Dataset.Files[index]).GetTimestamps(
+            self.Framerate, self.StartPadding, self.EndPadding
+        )
 
     @property
     def BatchCount(self):
@@ -136,7 +139,7 @@ class DataSampler:
             total=len(batches),
             desc=f"Epoch {current_epoch}/{total_epochs}",
             unit="batch",
-            ncols=140,
+            dynamic_ncols=True,
             bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}{postfix}]",
         )
 

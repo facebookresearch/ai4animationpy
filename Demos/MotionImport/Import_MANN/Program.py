@@ -35,13 +35,10 @@ class Program:
             [
                 lambda x: RootModule(
                     x,
-                    Definitions.HipName,
-                    Definitions.LeftHipName,
-                    Definitions.RightHipName,
-                    Definitions.LeftShoulderName,
-                    Definitions.RightShoulderName,
-                    Definitions.NeckName,
-                    topology=RootModule.Topology.QUADRUPED,
+                    RootModule.Topology.Quadruped(
+                        Hip=Definitions.HipName,
+                        Neck=Definitions.NeckName,
+                    ),
                 ),
                 lambda x: MotionModule(x),
                 lambda x: ContactModule(
@@ -61,10 +58,11 @@ class Program:
             operation=lambda x: self.CorrectMotion(x),
         )
         self.Editor = AI4Animation.Scene.AddEntity("MotionEditor").AddComponent(
-            MotionEditor,
-            self.Dataset,
-            MODEL_PATH,
-            Definitions.FULL_BODY_NAMES,
+            MotionEditor(
+                self.Dataset,
+                MODEL_PATH,
+                Definitions.FULL_BODY_NAMES,
+            )
         )
         AI4Animation.Standalone.Camera.SetTarget(self.Editor.Actor.Entity)
 
@@ -90,4 +88,5 @@ def main():
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

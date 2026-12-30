@@ -2,8 +2,20 @@
 
 """Scene entity with hierarchical transforms, components, and parent-child relationships."""
 
-from ai4animation import AI4Animation
+from functools import wraps
+
+from ai4animation.AI4Animation import AI4Animation
 from ai4animation.Math import Transform
+
+
+def MarkDirty(method):
+    @wraps(method)
+    def Wrapped(self, *args, **kwargs):
+        result = method(self, *args, **kwargs)
+        AI4Animation.Scene.MarkDirty((self.Index, *self.Successors))
+        return result
+
+    return Wrapped
 
 
 class Entity:
@@ -22,103 +34,101 @@ class Entity:
                 self.SetPosition(position)
             if rotation is not None:
                 self.SetRotation(rotation)
-        if AI4Animation.AI4Animation.Standalone is not None:
+        if AI4Animation.Standalone is not None:
             self.Standalone()
 
     def Update(self):
         for c in self.Components.values():
-            c.Update()
+            if c.Enabled:
+                c.Update()
 
     def Standalone(self):
-        self.Handle = AI4Animation.AI4Animation.GUI.Handle(self)
+        self.Handle = AI4Animation.GUI.Handle(self)
 
     def Draw(self):
         for c in self.Components.values():
-            c.Draw()
+            if c.Enabled:
+                c.Draw()
 
     def GUI(self):
         for c in self.Components.values():
-            c.GUI()
+            if c.Enabled:
+                c.GUI()
 
+    @MarkDirty
     def SetTransform(self, value, fk=True):
-        if fk:
-            delta = Transform.TransformationTo(
-                AI4Animation.AI4Animation.Scene.Transforms[self.Successors],
-                self.GetTransform(),
-            )
-        AI4Animation.AI4Animation.Scene.Transforms[self.Index] = value
-        if fk:
-            AI4Animation.AI4Animation.Scene.Transforms[self.Successors] = (
-                Transform.TransformationFrom(delta, self.GetTransform())
-            )
+        delta = Transform.TransformationTo(
+            AI4Animation.Scene.Transforms[self.Successors],
+            self.GetTransform(),
+        )
+        AI4Animation.Scene.Transforms[self.Index] = value
+        AI4Animation.Scene.Transforms[self.Successors] = Transform.TransformationFrom(
+            delta, self.GetTransform()
+        )
 
+    @MarkDirty
     def SetPosition(self, value, fk=True):
-        if fk:
-            delta = Transform.TransformationTo(
-                AI4Animation.AI4Animation.Scene.Transforms[self.Successors],
-                self.GetTransform(),
-            )
-        AI4Animation.AI4Animation.Scene.Transforms[self.Index, :3, 3] = value
-        if fk:
-            AI4Animation.AI4Animation.Scene.Transforms[self.Successors] = (
-                Transform.TransformationFrom(delta, self.GetTransform())
-            )
+        delta = Transform.TransformationTo(
+            AI4Animation.Scene.Transforms[self.Successors],
+            self.GetTransform(),
+        )
+        AI4Animation.Scene.Transforms[self.Index, :3, 3] = value
+        AI4Animation.Scene.Transforms[self.Successors] = Transform.TransformationFrom(
+            delta, self.GetTransform()
+        )
 
+    @MarkDirty
     def SetRotation(self, value, fk=True):
-        if fk:
-            delta = Transform.TransformationTo(
-                AI4Animation.AI4Animation.Scene.Transforms[self.Successors],
-                self.GetTransform(),
-            )
-        AI4Animation.AI4Animation.Scene.Transforms[self.Index, :3, :3] = value
-        if fk:
-            AI4Animation.AI4Animation.Scene.Transforms[self.Successors] = (
-                Transform.TransformationFrom(delta, self.GetTransform())
-            )
+        delta = Transform.TransformationTo(
+            AI4Animation.Scene.Transforms[self.Successors],
+            self.GetTransform(),
+        )
+        AI4Animation.Scene.Transforms[self.Index, :3, :3] = value
+        AI4Animation.Scene.Transforms[self.Successors] = Transform.TransformationFrom(
+            delta, self.GetTransform()
+        )
 
+    @MarkDirty
     def SetPositionAndRotation(self, position, rotation, fk=True):
-        if fk:
-            delta = Transform.TransformationTo(
-                AI4Animation.AI4Animation.Scene.Transforms[self.Successors],
-                self.GetTransform(),
-            )
-        AI4Animation.AI4Animation.Scene.Transforms[self.Index, :3, 3] = position
-        AI4Animation.AI4Animation.Scene.Transforms[self.Index, :3, :3] = rotation
-        if fk:
-            AI4Animation.AI4Animation.Scene.Transforms[self.Successors] = (
-                Transform.TransformationFrom(delta, self.GetTransform())
-            )
+        delta = Transform.TransformationTo(
+            AI4Animation.Scene.Transforms[self.Successors],
+            self.GetTransform(),
+        )
+        AI4Animation.Scene.Transforms[self.Index, :3, 3] = position
+        AI4Animation.Scene.Transforms[self.Index, :3, :3] = rotation
+        AI4Animation.Scene.Transforms[self.Successors] = Transform.TransformationFrom(
+            delta, self.GetTransform()
+        )
 
+    @MarkDirty
     def SetScale(self, value, fk=True):
         delta = value / self.GetScale()
-        AI4Animation.AI4Animation.Scene.Scales[self.Index] *= delta
-        AI4Animation.AI4Animation.Scene.Scales[self.Successors] *= delta
+        AI4Animation.Scene.Scales[self.Index] *= delta
+        AI4Animation.Scene.Scales[self.Successors] *= delta
         if fk:
-            AI4Animation.AI4Animation.Scene.Transforms[self.Successors] = Transform.TR(
+            AI4Animation.Scene.Transforms[self.Successors] = Transform.TR(
                 self.GetPosition()
                 + delta
                 * (
                     Transform.GetPosition(
-                        AI4Animation.AI4Animation.Scene.Transforms[self.Successors]
+                        AI4Animation.Scene.Transforms[self.Successors]
                     )
                     - self.GetPosition()
                 ),
-                Transform.GetRotation(
-                    AI4Animation.AI4Animation.Scene.Transforms[self.Successors]
-                ),
+                Transform.GetRotation(AI4Animation.Scene.Transforms[self.Successors]),
             )
 
     def GetTransform(self):
-        return AI4Animation.AI4Animation.Scene.Transforms[self.Index]
+        return AI4Animation.Scene.Transforms[self.Index]
 
     def GetPosition(self):
-        return AI4Animation.AI4Animation.Scene.Transforms[self.Index, :3, 3]
+        return AI4Animation.Scene.Transforms[self.Index, :3, 3]
 
     def GetRotation(self):
-        return AI4Animation.AI4Animation.Scene.Transforms[self.Index, :3, :3]
+        return AI4Animation.Scene.Transforms[self.Index, :3, :3]
 
     def GetScale(self):
-        return AI4Animation.AI4Animation.Scene.Scales[self.Index]
+        return AI4Animation.Scene.Scales[self.Index]
 
     def SetParent(self, parent):
         if self.Parent is not None:
@@ -178,20 +188,23 @@ class Entity:
     def FindChilds(self, *names):
         return [self.FindChild(name) for name in names]
 
-    def AddComponent(self, component, *params):
-        if not component in self.Components.keys():
-            c = component(self, params)
-            self.Components[component] = c
-            print("Added component with type", type(c).__name__, "to entity", self.Name)
-            return c
-        else:
+    def AddComponent(self, component):
+        key = type(component)
+        if key in self.Components:
             print(
                 "Component with type "
-                + str(component)
+                + str(key)
                 + " already exists on entity "
                 + self.Name
             )
             return None
+        component.Entity = self
+        component.Start()
+        if AI4Animation.Standalone is not None:
+            component.Standalone()
+        self.Components[key] = component
+        print("Added component with type", key.__name__, "to entity", self.Name)
+        return component
 
     def GetComponent(self, component):
         try:
@@ -243,9 +256,9 @@ class Entity:
             self.PrintHierarchy(c, indent + "  ")
 
     def DrawHierarchy(self):
-        AI4Animation.AI4Animation.Draw.Sphere(self.GetPosition(), 0.025)
+        AI4Animation.Draw.Sphere(self.GetPosition(), 0.025)
         for child in self.Children:
-            AI4Animation.AI4Animation.Draw.Line(self.GetPosition(), child.GetPosition())
+            AI4Animation.Draw.Line(self.GetPosition(), child.GetPosition())
             child.DrawHierarchy()
 
     def DrawHandle(self):
@@ -257,8 +270,8 @@ class Entity:
             child.DrawHandles()
 
     def DrawLabel(self):
-        AI4Animation.AI4Animation.Draw.Text3D(
-            self.Name, self.GetPosition(), 0.01, AI4Animation.AI4Animation.Color.BLACK
+        AI4Animation.Draw.Text3D(
+            self.Name, self.GetPosition(), 0.01, AI4Animation.Color.BLACK
         )
 
     def DrawLabels(self):

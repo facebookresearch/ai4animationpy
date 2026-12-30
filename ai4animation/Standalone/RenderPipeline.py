@@ -19,10 +19,13 @@ from raylib import (
     ClearBackground,
     DEG2RAD,
     DrawModelEx,
+    DrawTexturePro,
     DrawTextureRec,
     EndMode3D,
     EndShaderMode,
     EndTextureMode,
+    GetRenderHeight,
+    GetRenderWidth,
     GetScreenHeight,
     GetScreenWidth,
     GetShaderLocation,
@@ -75,6 +78,7 @@ from raylib import (
     rlSetFramebufferWidth,
     rlSetUniform,
     rlUnloadFramebuffer,
+    rlUnloadTexture,
     rlViewport,
     SetShaderValue,
     SetShaderValueMatrix,
@@ -86,15 +90,34 @@ from raylib import (
     UnloadRenderTexture,
     UnloadShader,
     Vector3Normalize,
-    Vector3Scale,
     Vector3Zero,
     WHITE,
 )
 
 ffi = cffi.FFI()
 from ai4animation import Utility as utils
-from ai4animation.Components.Component import Component
-from ai4animation.Standalone.SkinnedMesh import SkinnedMesh
+from ai4animation.Components.SkinnedMeshRenderer import SkinnedMeshRenderer
+from ai4animation.Standalone.ShadowCascades import (
+    ComputeCascadeSplits,
+    FitShadowCascade,
+    GetFrustumSliceCorners,
+)
+
+CAMERA_CLIP_FAR = 200.0
+SHADOW_CASCADE_COUNT = 3
+SHADOW_MAP_SIZE = 1024
+# Keep distant geometry visible while fading expensive shadows at a shorter range.
+SHADOW_MAX_DISTANCE = 50.0
+SHADOW_SPLIT_LAMBDA = 0.5
+SHADOW_BLEND_RATIO = 0.1
+SHADOW_XY_PADDING = 1.05
+SHADOW_CASTER_DEPTH = 20.0
+SHADOW_RECEIVER_DEPTH_PADDING = 2.0
+SHADOW_RADIUS_QUANTIZATION = 1.0 / 16.0
+SHADOW_NORMAL_BIAS_MIN = 0.01
+SHADOW_NORMAL_BIAS_TEXELS = 1.5
+SHADOW_DEPTH_BIAS = 0.000005
+SHADOW_TEXTURE_SLOT = 10
 
 
 # A wrapper around LoadShader to optionally overwrite the glsl version to support OSX
@@ -131,12 +154,21 @@ def LoadShader(vertex_shader_name, fragment_shader_name):
 
 
 @dataclass
+class ShadowCascade:
+    light: Any
+    shadow_map: RenderTexture
+    split: Any = None
+    view_projection: Any = None
+    normal_bias: float = SHADOW_NORMAL_BIAS_MIN
+
+
+@dataclass
 class RegisteredModel:
     """Represents a model registered for rendering."""
 
     name: str
     model: Any
-    skinned_mesh: SkinnedMesh
+    skinned_mesh: SkinnedMeshRenderer
     position: Vector3
     rotationAxis: Vector3
     rotationAngle: float
@@ -169,10 +201,9 @@ class RegisteredModel:
             )
 
 
-class RenderPipeline(Component):
-    def Start(self, params):
-        self.Camera = params[0]
-
+class RenderPipeline:
+    def __init__(self, camera):
+        self.Camera = camera
         self.RegisteredModels = []
         self.LoadedShaders = []
 
@@ -185,17 +216,14 @@ class RenderPipeline(Component):
         self.SunColor = Vector3(253.0 / 255.0, 255.0 / 255.0, 232.0 / 255.0)
         self.SunStrength = 0.25
         self.SkyColor = Vector3(174.0 / 255.0, 183.0 / 255.0, 190.0 / 255.0)
-        self.ShadowLight = ShadowLight()
-        self.ShadowLight.target = Vector3(0.0, 0.0, 0.0)
-        self.ShadowLight.position = Vector3Scale(self.LightDir, -20.0)
-        self.ShadowLight.up = Vector3(0.0, 1.0, 0.0)
-        self.ShadowLight.width = 20.0
-        self.ShadowLight.height = 20.0
-        self.ShadowLight.near = 1.0
-        self.ShadowLight.far = 30.0
-        self.ShadowMap = LoadShadowMap(2560, 1440)
+        self.ShadowCascades = [
+            ShadowCascade(
+                ShadowLight(), LoadShadowMap(SHADOW_MAP_SIZE, SHADOW_MAP_SIZE)
+            )
+            for _ in range(SHADOW_CASCADE_COUNT)
+        ]
 
-        rlSetClipPlanes(0.01, 50.0)
+        rlSetClipPlanes(0.01, CAMERA_CLIP_FAR)
 
     def RegisterModel(
         self,
@@ -241,7 +269,7 @@ class RenderPipeline(Component):
         return any(m.model == model for m in self.RegisteredModels)
 
     def SyncWindowSize(self):
-        width, height = int(GetScreenWidth()), int(GetScreenHeight())
+        width, height = int(GetRenderWidth()), int(GetRenderHeight())
         if width != self.ScreenWidth or height != self.ScreenHeight:
             print(f"Render pipeline resolution set to {width}x{height}")
             if self.ScreenWidth > 0 and self.ScreenHeight > 0:
@@ -260,10 +288,6 @@ class RenderPipeline(Component):
             self.SsaoBack = LoadRenderTexture(self.ScreenWidth, self.ScreenHeight)
 
     def Render(self, debug):
-        for registered in self.RegisteredModels:
-            if registered.skinned_mesh:
-                registered.skinned_mesh.Update()
-
         self.SyncWindowSize()
 
         self.ClipNearPtr = ffi.new("float*")
@@ -281,43 +305,82 @@ class RenderPipeline(Component):
         self.RenderDebug(debug)
         self.RenderFXAA()
 
-    def RenderShadowMap(self):
-        # Render Shadow Maps
-        BeginShadowMap(self.ShadowMap, self.ShadowLight)
-        self.LightViewProj = MatrixMultiply(
-            rlGetMatrixModelview(), rlGetMatrixProjection()
+    def SyncShadowCascades(self):
+        camera_position = np.array(
+            [
+                self.Camera.position.x,
+                self.Camera.position.y,
+                self.Camera.position.z,
+            ],
+            dtype=np.float64,
         )
-        SetShaderValue(
-            self.ShadowShader,
-            self.ShadowShaderLightClipNear,
-            self.ClipNearPtr,
-            SHADER_UNIFORM_FLOAT,
+        camera_target = np.array(
+            [self.Camera.target.x, self.Camera.target.y, self.Camera.target.z],
+            dtype=np.float64,
         )
-        SetShaderValue(
-            self.ShadowShader,
-            self.ShadowShaderLightClipFar,
-            self.ClipFarPtr,
-            SHADER_UNIFORM_FLOAT,
+        camera_up = np.array(
+            [self.Camera.up.x, self.Camera.up.y, self.Camera.up.z], dtype=np.float64
         )
-        SetShaderValue(
-            self.SkinnedShadowShader,
-            self.SkinnedShadowShaderLightClipNear,
-            self.ClipNearPtr,
-            SHADER_UNIFORM_FLOAT,
+        light_direction = np.array(
+            [self.LightDir.x, self.LightDir.y, self.LightDir.z], dtype=np.float64
         )
-        SetShaderValue(
-            self.SkinnedShadowShader,
-            self.SkinnedShadowShaderLightClipFar,
-            self.ClipFarPtr,
-            SHADER_UNIFORM_FLOAT,
+        splits = ComputeCascadeSplits(
+            float(self.ClipNearPtr[0]),
+            min(float(self.ClipFarPtr[0]), SHADOW_MAX_DISTANCE),
+            SHADOW_CASCADE_COUNT,
+            SHADOW_SPLIT_LAMBDA,
+            SHADOW_BLEND_RATIO,
         )
-        for registered in self.RegisteredModels:
-            registered.Draw(
-                self.SkinnedShadowShader
-                if registered.skinned_mesh
-                else self.ShadowShader
+        aspect = max(self.ScreenWidth, 1) / max(self.ScreenHeight, 1)
+        perspective = self.Camera.projection == CAMERA_PERSPECTIVE
+
+        for cascade, split in zip(self.ShadowCascades, splits):
+            corners = GetFrustumSliceCorners(
+                camera_position,
+                camera_target - camera_position,
+                camera_up,
+                self.Camera.fovy,
+                aspect,
+                split.slice_near,
+                split.far,
+                perspective,
             )
-        EndShadowMap()
+            fit = FitShadowCascade(
+                corners,
+                light_direction,
+                SHADOW_MAP_SIZE,
+                SHADOW_XY_PADDING,
+                SHADOW_CASTER_DEPTH,
+                SHADOW_RECEIVER_DEPTH_PADDING,
+                SHADOW_RADIUS_QUANTIZATION,
+            )
+            cascade.split = split
+            cascade.normal_bias = max(
+                SHADOW_NORMAL_BIAS_MIN,
+                fit.texel_size * SHADOW_NORMAL_BIAS_TEXELS,
+            )
+            cascade.light.target = Vector3(*(float(value) for value in fit.target))
+            cascade.light.position = Vector3(*(float(value) for value in fit.position))
+            cascade.light.up = Vector3(*(float(value) for value in fit.up))
+            cascade.light.width = fit.width
+            cascade.light.height = fit.height
+            cascade.light.near = fit.near
+            cascade.light.far = fit.far
+
+    def RenderShadowMap(self):
+        self.SyncShadowCascades()
+        for cascade in self.ShadowCascades:
+            BeginShadowMap(cascade.shadow_map, cascade.light)
+            cascade.view_projection = MatrixMultiply(
+                rlGetMatrixModelview(), rlGetMatrixProjection()
+            )
+            for registered in self.RegisteredModels:
+                registered.Draw(
+                    self.SkinnedShadowShader
+                    if registered.skinned_mesh
+                    else self.ShadowShader
+                )
+            EndShadowMap()
 
     def RenderGBuffer(self, specularity, glossiness):
         # Render GBuffer
@@ -426,22 +489,63 @@ class RenderPipeline(Component):
         SetShaderValueMatrix(
             self.SsaoShader, self.SsaoShaderCamInvViewProj, self.CamInvProjView
         )
-        SetShaderValueMatrix(
-            self.SsaoShader, self.SsaoShaderLightViewProj, self.LightViewProj
-        )
-        SetShaderValueShadowMap(
-            self.SsaoShader, self.SsaoShaderShadowMap, self.ShadowMap
-        )
+        for index, cascade in enumerate(self.ShadowCascades):
+            SetShaderValueMatrix(
+                self.SsaoShader,
+                self.SsaoShaderLightViewProjs[index],
+                cascade.view_projection,
+            )
+            SetShaderValueShadowMap(
+                self.SsaoShader,
+                self.SsaoShaderShadowMaps[index],
+                cascade.shadow_map,
+                SHADOW_TEXTURE_SLOT + index,
+            )
+        rlActiveTextureSlot(0)
         SetShaderValue(
             self.SsaoShader,
             self.SsaoShaderShadowInvResolution,
+            ffi.addressof(Vector2(1.0 / SHADOW_MAP_SIZE, 1.0 / SHADOW_MAP_SIZE)),
+            SHADER_UNIFORM_VEC2,
+        )
+        SetShaderValue(
+            self.SsaoShader,
+            self.SsaoShaderCascadeSplits,
             ffi.addressof(
-                Vector2(
-                    1.0 / self.ShadowMap.texture.width,
-                    1.0 / self.ShadowMap.texture.height,
+                Vector3(*(float(cascade.split.far) for cascade in self.ShadowCascades))
+            ),
+            SHADER_UNIFORM_VEC3,
+        )
+        SetShaderValue(
+            self.SsaoShader,
+            self.SsaoShaderCascadeBlendStarts,
+            ffi.addressof(
+                Vector3(
+                    *(
+                        float(cascade.split.blend_start)
+                        for cascade in self.ShadowCascades
+                    )
                 )
             ),
-            SHADER_UNIFORM_VEC2,
+            SHADER_UNIFORM_VEC3,
+        )
+        SetShaderValue(
+            self.SsaoShader,
+            self.SsaoShaderCascadeNormalBiases,
+            ffi.addressof(
+                Vector3(
+                    *(float(cascade.normal_bias) for cascade in self.ShadowCascades)
+                )
+            ),
+            SHADER_UNIFORM_VEC3,
+        )
+        shadowDepthBiasPtr = ffi.new("float*")
+        shadowDepthBiasPtr[0] = SHADOW_DEPTH_BIAS
+        SetShaderValue(
+            self.SsaoShader,
+            self.SsaoShaderShadowDepthBias,
+            shadowDepthBiasPtr,
+            SHADER_UNIFORM_FLOAT,
         )
         SetShaderValue(
             self.SsaoShader,
@@ -454,24 +558,6 @@ class RenderPipeline(Component):
             self.SsaoShaderCamClipFar,
             self.ClipFarPtr,
             SHADER_UNIFORM_FLOAT,
-        )
-        SetShaderValue(
-            self.SsaoShader,
-            self.SsaoShaderLightClipNear,
-            self.ClipNearPtr,
-            SHADER_UNIFORM_FLOAT,
-        )
-        SetShaderValue(
-            self.SsaoShader,
-            self.SsaoShaderLightClipFar,
-            self.ClipFarPtr,
-            SHADER_UNIFORM_FLOAT,
-        )
-        SetShaderValue(
-            self.SsaoShader,
-            self.SsaoShaderLightDir,
-            ffi.addressof(self.LightDir),
-            SHADER_UNIFORM_VEC3,
         )
         ClearBackground(WHITE)
         DrawTextureRec(
@@ -701,10 +787,12 @@ class RenderPipeline(Component):
             ),
             SHADER_UNIFORM_VEC2,
         )
-        DrawTextureRec(
+        DrawTexturePro(
             self.Lighted.texture,
             Rectangle(0, 0, self.Lighted.texture.width, -self.Lighted.texture.height),
+            Rectangle(0, 0, GetScreenWidth(), GetScreenHeight()),
             Vector2(0, 0),
+            0.0,
             WHITE,
         )
         EndShaderMode()
@@ -714,27 +802,16 @@ class RenderPipeline(Component):
         UnloadRenderTexture(self.SsaoFront)
         UnloadRenderTexture(self.SsaoBack)
         UnloadGBuffer(self.Gbuffer)
-        UnloadShadowMap(self.ShadowMap)
+        for cascade in self.ShadowCascades:
+            UnloadShadowMap(cascade.shadow_map)
         for shader in self.LoadedShaders:
             UnloadShader(shader)
 
     def LoadShaders(self):
         self.ShadowShader = LoadShader("shadow.vs", "shadow.fs")
-        self.ShadowShaderLightClipNear = GetShaderLocation(
-            self.ShadowShader, b"lightClipNear"
-        )
-        self.ShadowShaderLightClipFar = GetShaderLocation(
-            self.ShadowShader, b"lightClipFar"
-        )
         self.LoadedShaders.append(self.ShadowShader)
 
         self.SkinnedShadowShader = LoadShader("skinnedShadow.vs", "shadow.fs")
-        self.SkinnedShadowShaderLightClipNear = GetShaderLocation(
-            self.SkinnedShadowShader, b"lightClipNear"
-        )
-        self.SkinnedShadowShaderLightClipFar = GetShaderLocation(
-            self.SkinnedShadowShader, b"lightClipFar"
-        )
         self.LoadedShaders.append(self.SkinnedShadowShader)
 
         self.SkinnedBasicShader = LoadShader("skinnedBasic.vs", "basic.fs")
@@ -830,22 +907,31 @@ class RenderPipeline(Component):
         self.SsaoShaderCamInvViewProj = GetShaderLocation(
             self.SsaoShader, b"camInvViewProj"
         )
-        self.SsaoShaderLightViewProj = GetShaderLocation(
-            self.SsaoShader, b"lightViewProj"
-        )
-        self.SsaoShaderShadowMap = GetShaderLocation(self.SsaoShader, b"shadowMap")
+        self.SsaoShaderLightViewProjs = [
+            GetShaderLocation(self.SsaoShader, f"lightViewProj{index}".encode())
+            for index in range(SHADOW_CASCADE_COUNT)
+        ]
+        self.SsaoShaderShadowMaps = [
+            GetShaderLocation(self.SsaoShader, f"shadowMap{index}".encode())
+            for index in range(SHADOW_CASCADE_COUNT)
+        ]
         self.SsaoShaderShadowInvResolution = GetShaderLocation(
             self.SsaoShader, b"shadowInvResolution"
         )
+        self.SsaoShaderCascadeSplits = GetShaderLocation(
+            self.SsaoShader, b"cascadeSplits"
+        )
+        self.SsaoShaderCascadeBlendStarts = GetShaderLocation(
+            self.SsaoShader, b"cascadeBlendStarts"
+        )
+        self.SsaoShaderCascadeNormalBiases = GetShaderLocation(
+            self.SsaoShader, b"cascadeNormalBiases"
+        )
+        self.SsaoShaderShadowDepthBias = GetShaderLocation(
+            self.SsaoShader, b"shadowDepthBias"
+        )
         self.SsaoShaderCamClipNear = GetShaderLocation(self.SsaoShader, b"camClipNear")
         self.SsaoShaderCamClipFar = GetShaderLocation(self.SsaoShader, b"camClipFar")
-        self.SsaoShaderLightClipNear = GetShaderLocation(
-            self.SsaoShader, b"lightClipNear"
-        )
-        self.SsaoShaderLightClipFar = GetShaderLocation(
-            self.SsaoShader, b"lightClipFar"
-        )
-        self.SsaoShaderLightDir = GetShaderLocation(self.SsaoShader, b"lightDir")
         self.LoadedShaders.append(self.SsaoShader)
 
         self.BlurShader = LoadShader("post.vs", "blur.fs")
@@ -922,8 +1008,12 @@ def LoadShadowMap(width, height):
 
 
 def UnloadShadowMap(target):
+    if target.depth.id > 0:
+        rlUnloadTexture(target.depth.id)
+        target.depth.id = 0
     if target.id > 0:
         rlUnloadFramebuffer(target.id)
+        target.id = 0
 
 
 def BeginShadowMap(target, shadowLight):
@@ -970,11 +1060,11 @@ def EndShadowMap():
     EndTextureMode()
 
 
-def SetShaderValueShadowMap(shader, locIndex, target):
+def SetShaderValueShadowMap(shader, locIndex, target, textureSlot):
     if locIndex > -1:
         rlEnableShader(shader.id)
         slotPtr = ffi.new("int*")
-        slotPtr[0] = 10  # Can be anything 0 to 15, but 0 will probably be taken up
+        slotPtr[0] = textureSlot
         rlActiveTextureSlot(slotPtr[0])
         rlEnableTexture(target.depth.id)
         rlSetUniform(locIndex, slotPtr, SHADER_UNIFORM_INT, 1)
@@ -1114,13 +1204,13 @@ def EndGBuffer(windowWidth, windowHeight):
 # ----------------------------------------------------------------------------------
 # Forward Render Pipeline (macOS fallback — no MRT/GBuffer/SSAO/Bloom)
 # ----------------------------------------------------------------------------------
-class ForwardRenderPipeline(Component):
+class ForwardRenderPipeline:
     """Simple forward rendering pipeline for macOS where the deferred pipeline
     (MRT, GBuffer, SSAO) does not work on Apple's deprecated OpenGL 4.1 Metal backend.
     Provides directional + hemisphere ambient lighting — sufficient for visual QA."""
 
-    def Start(self, params):
-        self.Camera = params[0]
+    def __init__(self, camera):
+        self.Camera = camera
         self.RegisteredModels = []
         self.LoadedShaders = []
         rlSetClipPlanes(0.01, 50.0)
@@ -1199,10 +1289,6 @@ class ForwardRenderPipeline(Component):
         return any(m.model == model for m in self.RegisteredModels)
 
     def Render(self, debug):
-        for registered in self.RegisteredModels:
-            if registered.skinned_mesh:
-                registered.skinned_mesh.Update()
-
         ClearBackground(BLACK)
         BeginMode3D(self.Camera)
 

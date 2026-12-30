@@ -18,7 +18,7 @@ class Program:
     def Start(self):
         entity = AI4Animation.Scene.AddEntity("Actor")
         self.Actor = entity.AddComponent(
-            Actor, os.path.join(ASSETS_PATH, "Model.glb"), Definitions.FULL_BODY_NAMES
+            Actor(os.path.join(ASSETS_PATH, "Model.glb"), Definitions.FULL_BODY_NAMES)
         )
 
         self.Hierarchy = self.Actor.Skeleton.Hierarchy
@@ -30,45 +30,59 @@ class Program:
     def Standalone(self):
         AI4Animation.Standalone.Camera.SetTarget(self.Actor.Entity)
 
-        self.Canvas = AI4Animation.GUI.Canvas(
-            "Forward Kinematics", 0.75, 0.03, 0.24, 0.94
+        gui = AI4Animation.GUI
+        color = AI4Animation.Color.GetColor
+        self.Canvas = gui.Canvas(
+            pos=(0.79, 0.065),
+            size=(0.20, 0.91),
+            label="Forward Kinematics",
+            scale_height=False,
+            padding=(0.04, 0.01),
         )
+        self.Canvas.HeadColor = color(0.09, 0.10, 0.11)
+        self.Canvas.BodyColor = color(0.13, 0.14, 0.15, 0.94)
+        self.Canvas.FrameColor = color(0.27, 0.29, 0.31)
         self.Sliders = []
-        self.JointRows = []
-        top = 0.04
-        row_height = 0.0325
-        self.SliderHeight = 0.0275
-        column_x = (0.41, 0.605, 0.80)
-        slider_width = 0.185
+        top = 0.083
+        rowHeight = 0.0325
+        sliderHeight = 0.0275
+        column_x = (0.40, 0.57, 0.74)
+        slider_width = 0.17
         for joint_index, joint_name in enumerate(self.Hierarchy.BoneNames):
             row = []
-            y = top + joint_index * row_height
-            self.JointRows.append((joint_name, y))
+            y = top + joint_index * rowHeight
+            self.Canvas.AddItem(
+                gui.Label(
+                    joint_name,
+                    pos=(0.02, y),
+                    size=(0.38, sliderHeight),
+                    font_size=0.013,
+                    color=AI4Animation.Color.WHITE,
+                )
+            )
             for axis_index, axis_name in enumerate(("X", "Y", "Z")):
                 row.append(
-                    AI4Animation.GUI.Slider(
-                        column_x[axis_index],
-                        y,
-                        slider_width,
-                        self.SliderHeight,
-                        0.0,
-                        -180.0,
-                        180.0,
-                        canvas=self.Canvas,
-                        label=axis_name,
-                    )
+                    self.Canvas.AddItem(
+                        AI4Animation.GUI.Slider(
+                            pos=(column_x[axis_index], y),
+                            size=(slider_width, sliderHeight),
+                            value=0.0,
+                            min=-180.0,
+                            max=180.0,
+                            label=axis_name,
+                        )
+                    ).Bind(self.JointAngles, (joint_index, axis_index))
                 )
             self.Sliders.append(row)
 
-        self.ResetButton = AI4Animation.GUI.Button(
-            "Reset",
-            0.41,
-            0.93,
-            0.575,
-            0.045,
-            state=False,
-            toggle=False,
-            canvas=self.Canvas,
+        self.ResetButton = self.Canvas.AddItem(
+            AI4Animation.GUI.Button(
+                pos=(0.025, 0.04),
+                size=(0.885, 0.033),
+                label="Reset",
+                state=False,
+                toggle=False,
+            )
         )
 
     def Update(self):
@@ -86,31 +100,14 @@ class Program:
 
     def GUI(self):
         self.Canvas.GUI()
-        for joint_name, y in self.JointRows:
-            AI4Animation.Draw.Text(
-                joint_name,
-                0.01,
-                y + 0.25 * self.SliderHeight,
-                size=0.5 * self.Canvas.Rectangle.height * self.SliderHeight,
-                color=AI4Animation.Color.WHITE,
-                canvas=self.Canvas,
-            )
-
-        for joint_index, row in enumerate(self.Sliders):
-            for axis_index, slider in enumerate(row):
-                self.JointAngles[joint_index, axis_index] = slider.GUI()
-
-        self.ResetButton.GUI()
         if self.ResetButton.IsPressed():
             self.JointAngles.fill(0.0)
-            for row in self.Sliders:
-                for slider in row:
-                    slider.SetValue(0.0)
 
 
 def main():
-    AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)
+    AI4Animation(Program())
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

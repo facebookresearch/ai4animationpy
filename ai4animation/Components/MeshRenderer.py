@@ -8,9 +8,12 @@ from ai4animation.Math import Quaternion, Vector3
 
 
 class MeshRenderer(Component):
-    def Start(self, params):
+    def __init__(self, model):
+        self.SourceModel = model
+
+    def Start(self):
         self.Model = AI4Animation.Standalone.RenderPipeline.RegisterModel(
-            self.Entity.Name, params[0], None
+            self.Entity.Name, self.SourceModel, None
         )
 
     def Update(self):
@@ -21,3 +24,7 @@ class MeshRenderer(Component):
         self.Model.rotationAxis = Vector3.ToRayLib(axis)
         self.Model.rotationAngle = angle
         self.Model.scale = Vector3.ToRayLib(self.Entity.GetScale())
+
+    def Destroy(self):
+        if AI4Animation.Standalone.RenderPipeline.HasModel(self.SourceModel):
+            AI4Animation.Standalone.RenderPipeline.UnregisterModel(self.SourceModel)

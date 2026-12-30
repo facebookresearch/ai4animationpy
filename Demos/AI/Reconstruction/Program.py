@@ -21,7 +21,6 @@ from ai4animation import (
     Rotation,
     RunningStatistics,
     Tensor,
-    TimeSeries,
     Transform,
     Utility,
     Vector3,
@@ -117,12 +116,13 @@ class Program:
             [
                 lambda x: RootModule(
                     x,
-                    Definitions.HipName,
-                    Definitions.LeftHipName,
-                    Definitions.RightHipName,
-                    Definitions.LeftShoulderName,
-                    Definitions.RightShoulderName,
-                    Definitions.NeckName,
+                    RootModule.Topology.Biped(
+                        Hip=Definitions.HipName,
+                        LeftHip=Definitions.LeftHipName,
+                        RightHip=Definitions.RightHipName,
+                        LeftShoulder=Definitions.LeftShoulderName,
+                        RightShoulder=Definitions.RightShoulderName,
+                    ),
                 ),
                 lambda x: MotionModule(x),
                 lambda x: MirrorModule(
@@ -150,16 +150,49 @@ class Program:
 
     def Standalone(self):
         self.Editor = AI4Animation.Scene.AddEntity("Editor").AddComponent(
-            MotionEditor,
-            self.Dataset,
-            os.path.join(ASSETS_PATH, "Model.glb"),
-            BONES,
+            MotionEditor(
+                self.Dataset,
+                os.path.join(ASSETS_PATH, "Model.glb"),
+                BONES,
+            )
         )
         self.Actor = AI4Animation.Scene.AddEntity("Actor").AddComponent(
-            Actor, os.path.join(ASSETS_PATH, "Model.glb"), BONES
+            Actor(os.path.join(ASSETS_PATH, "Model.glb"), BONES)
         )
-        self.Actor.SkinnedMesh.SetColor(AI4Animation.Color.RED)
+        self.Actor.Mesh.SetColor(AI4Animation.Color.RED)
         AI4Animation.Standalone.Camera.SetTarget(self.Actor.Entity)
+
+        gui = AI4Animation.GUI
+        color = AI4Animation.Color.GetColor
+        self.Panel = gui.Canvas(
+            pos=(0.82, 0.25),
+            size=(0.17, 0.725),
+            label="Reconstruction",
+            scale_height=False,
+            layout="vertical",
+            padding=(0.04, 0.01),
+            spacing=0.008,
+        )
+        self.Panel.HeadColor = color(0.09, 0.10, 0.11)
+        self.Panel.BodyColor = color(0.13, 0.14, 0.15, 0.94)
+        self.Panel.FrameColor = color(0.27, 0.29, 0.31)
+        self.Panel.AddItem(
+            gui.Label(
+                "LOCAL BONE PARAMETERS",
+                size=(0.86, 0.022),
+                color=AI4Animation.Color.LIGHTGRAY,
+                background=self.Panel.HeadColor,
+            )
+        )
+        for index in range(len(BONES)):
+            self.Panel.AddItem(
+                gui.DrawItem(
+                    lambda rectangle, index=index: self.DrawBoneParameters(
+                        index, rectangle
+                    ),
+                    size=(0.86, 0.102),
+                )
+            )
 
         self.Network = Tensor.ToDevice(Model(self.Actor.Skeleton))
         self.Optimizer = CosineAnnealingOptimizer(
@@ -195,16 +228,17 @@ class Program:
 
         inputs = FeedTensor("X", (len(timestamps), FEATURE_DIM))
 
-        window = Tensor.RandomUniform(min=0.0, max=1.0)
-        smoothing = TimeSeries(-window / 2, window / 2, 10)
+        smoothing = Tensor.RandomUniform(min=0.0, max=1.0)
         rootInv = Tensor.Inverse(
             motion.GetModule(RootModule).GetTransforms(
-                timestamps, mirrored=mirrored, smoothing=smoothing
+                timestamps,
+                mirrored=mirrored,
+                smoothing=smoothing,
             )
         )
 
         transforms = Transform.TransformationFrom(
-            motion.GetBoneTransformations(timestamps, BONES, mirrored=mirrored),
+            motion.GetTransforms(timestamps, BONES, mirrored=mirrored),
             rootInv.reshape(-1, 1, 4, 4),
         )
         inputs.Feed(Transform.GetPosition(transforms))
@@ -301,42 +335,32 @@ class Program:
                     pivotColor=colors[axis],
                 )
 
-    def GUI(self):
+    def DrawBoneParameters(self, index, rectangle):
         if self.LocalOffsets is None or self.LocalRotationVectors is None:
             return
-
-        panel_x, panel_y = 0.79, 0.05
-        panel_width, panel_height = 0.20, 0.90
-        column_gap = 0.006
-        rows = (len(BONES) + 1) // 2
-        column_width = (panel_width - column_gap) / 2.0
-        row_height = panel_height / rows
-        offset_limit = max(1.0, float(abs(self.LocalOffsets).max()))
-        rotation_limit = max(1.0, float(abs(self.LocalRotationVectors).max()))
-        colors = (
-            AI4Animation.Color.RED,
-            AI4Animation.Color.GREEN,
-            AI4Animation.Color.BLUE,
+        color = AI4Animation.Color
+        self.DrawParameterPivots(
+            index,
+            rectangle.x,
+            rectangle.y,
+            rectangle.width,
+            rectangle.height,
+            self.OffsetLimit,
+            self.RotationLimit,
+            (color.RED, color.GREEN, color.BLUE),
         )
 
-        for bone_index in range(len(BONES)):
-            column = bone_index // rows
-            row = bone_index % rows
-            self.DrawParameterPivots(
-                bone_index,
-                panel_x + column * (column_width + column_gap),
-                panel_y + row * row_height,
-                column_width,
-                row_height,
-                offset_limit,
-                rotation_limit,
-                colors,
-            )
+    def GUI(self):
+        if self.LocalOffsets is not None and self.LocalRotationVectors is not None:
+            self.OffsetLimit = max(1.0, float(abs(self.LocalOffsets).max()))
+            self.RotationLimit = max(1.0, float(abs(self.LocalRotationVectors).max()))
+        self.Panel.GUI()
 
 
 def main():
-    AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)
+    AI4Animation(Program())
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

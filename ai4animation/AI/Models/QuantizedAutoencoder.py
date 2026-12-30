@@ -16,8 +16,6 @@ class Model(nn.Module):
         embedding_classes,
         dropout=Defaults.Dropout,
         activation=Defaults.Activation,
-        distance="cos",
-        anchor="closest",
     ):
         super(Model, self).__init__()
 
@@ -30,9 +28,7 @@ class Model(nn.Module):
             dropout,
             activation,
         )
-        self.Quantizer = QuantizationLayer(
-            embedding_channels, embedding_classes, distance=distance, anchor=anchor
-        )
+        self.Quantizer = QuantizationLayer(embedding_channels, embedding_classes)
         self.Decoder = LinearBlock(
             embedding_channels * embedding_classes,
             feature_dim,

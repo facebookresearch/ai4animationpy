@@ -30,7 +30,7 @@ class Program:
 
         self.BVHMotion = Motion.LoadFromBVH(bvh_path, scale=0.01)
         # self.FBXMotion = Motion.LoadFromFBX(fbx_path)
-        # self.NPZMotion = Motion.LoadFromNPZ(npz_path)
+        # self.NPZMotion = Motion.Load(npz_path)
         self.BVHMotion.Debug()
         # self.FBXMotion.Debug()
         # self.NPZMotion.Debug()
@@ -39,21 +39,21 @@ class Program:
 
         bvh_entity = AI4Animation.Scene.AddEntity("BVH Actor")
         self.BVHActor = bvh_entity.AddComponent(
-            Actor, model_path, Definitions.FULL_BODY_NAMES
+            Actor(model_path, Definitions.FULL_BODY_NAMES)
         )
 
         # fbx_entity = AI4Animation.Scene.AddEntity("FBX Actor")
         # self.FBXActor = fbx_entity.AddComponent(
-        #     Actor, model_path, Definitions.FULL_BODY_NAMES
+        #     Actor(model_path, Definitions.FULL_BODY_NAMES)
         # )
 
         # npz_entity = AI4Animation.Scene.AddEntity("NPZ Actor")
         # self.NPZActor = npz_entity.AddComponent(
-        #     Actor, model_path, Definitions.FULL_BODY_NAMES
+        #     Actor(model_path, Definitions.FULL_BODY_NAMES)
         # )
 
-        # self.FBXActor.SkinnedMesh.SetColor(AI4Animation.Color.RED)
-        # self.NPZActor.SkinnedMesh.SetColor(AI4Animation.Color.BLUE)
+        # self.FBXActor.Mesh.SetColor(AI4Animation.Color.RED)
+        # self.NPZActor.Mesh.SetColor(AI4Animation.Color.BLUE)
 
     def Standalone(self):
         AI4Animation.Standalone.Camera.SetTarget(self.BVHActor.Entity)
@@ -61,9 +61,9 @@ class Program:
     def Update(self):
         bvh_timestamp = Time.TotalTime % self.BVHMotion.TotalTime
         self.BVHActor.Skeleton.SetTransforms(
-            self.BVHMotion.GetBoneTransformations(
+            self.BVHMotion.GetTransforms(
                 timestamps=bvh_timestamp,
-                bone_names_or_indices=list(self.BVHActor.Skeleton.Hierarchy.BoneNames),
+                bones=list(self.BVHActor.Skeleton.Hierarchy.BoneNames),
                 mirrored=self.Mirror,
             )
         )
@@ -74,7 +74,7 @@ class Program:
         #     Transform.TransformationFrom(
         #         self.FBXMotion.GetBoneTransformations(
         #             timestamps=fbx_timestamp,
-        #             bone_names_or_indices=list(self.FBXActor.Skeleton.Hierarchy.BoneNames),
+        #             bones=list(self.FBXActor.Skeleton.Hierarchy.BoneNames),
         #             mirrored=self.Mirror,
         #         ),
         #         Transform.T(Vector3.Create(1, 0, 0))
@@ -87,7 +87,7 @@ class Program:
         #     Transform.TransformationFrom(
         #         self.NPZMotion.GetBoneTransformations(
         #             timestamps=npz_timestamp,
-        #             bone_names_or_indices=list(self.NPZActor.Skeleton.Hierarchy.BoneNames),
+        #             bones=list(self.NPZActor.Skeleton.Hierarchy.BoneNames),
         #             mirrored=self.Mirror,
         #         ),
         #         Transform.T(Vector3.Create(2, 0, 0))
@@ -99,29 +99,24 @@ class Program:
         label_offset = Vector3.Create(0, 1, 0)
         AI4Animation.Draw.Text3D(
             ["BVH"],
-            self.BVHActor.Skeleton.GetPositions(
-                self.BVHActor.Skeleton.Hierarchy.GetBoneIndices(Definitions.HipName)
-            )
-            + label_offset,
+            self.BVHActor.Skeleton.GetPositions(Definitions.HipName) + label_offset,
             size=0.025,
             color=AI4Animation.Color.BLACK,
         )
         # AI4Animation.Draw.Text3D(
         #     ["FBX"],
-        #     self.FBXActor.Skeleton.GetPositions(
-        #         self.FBXActor.Skeleton.Hierarchy.GetBoneIndices(Definitions.HipName)
-        #     ) + label_offset,
+        #     self.FBXActor.Skeleton.GetPositions(Definitions.HipName) + label_offset,
         #     size=0.025,
         #     color=AI4Animation.Color.BLACK,
         # )
         # AI4Animation.Draw.Text3D(
         #     ["NPZ"],
-        #     self.NPZActor.Skeleton.GetPositions(
-        #         self.NPZActor.Skeleton.Hierarchy.GetBoneIndices(Definitions.HipName)
-        #     ) + label_offset,
+        #     self.NPZActor.Skeleton.GetPositions(Definitions.HipName) + label_offset,
         #     size=0.025,
         #     color=AI4Animation.Color.BLACK,
         # )
 
 
-AI4Animation(Program(MOTION_FILE))
+if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
+    AI4Animation(Program(MOTION_FILE))

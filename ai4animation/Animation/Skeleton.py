@@ -66,11 +66,8 @@ class Skeleton:
         root = Tensor.ToBackend(
             self.Root if root is None else root,
             backend,
-            reference=local_transforms,
         )
-        local_transforms = Tensor.ToBackend(
-            local_transforms, backend, reference=local_transforms
-        )
+        local_transforms = Tensor.ToBackend(local_transforms, backend)
 
         bone_count = self.Hierarchy.BoneCount
         if root.shape[-2:] != (4, 4):
@@ -201,8 +198,16 @@ class Skeleton:
     def GetRoot(self):
         return self.Root
 
-    def SetRoot(self, root):
+    def SetRoot(self, root, FK=False):
+        local_transforms = (
+            Transform.TransformationTo(self.Transforms, self.Root) if FK else None
+        )
         self.Root = root
+        if local_transforms is not None:
+            self.Transforms = Transform.TransformationFrom(
+                local_transforms,
+                self.Root,
+            )
 
     def GetRootPosition(self):
         return Transform.GetPosition(self.Root)
@@ -262,27 +267,65 @@ class Skeleton:
             self.GetPositions(parents), self.GetPositions(selection)
         )[..., 0]
 
+    def GetScaleRatio(self, names_or_indices=None):
+        return Tensor.Sum(self.GetCurrentBoneLengths(names_or_indices)) / Tensor.Sum(
+            self.GetDefaultBoneLengths(names_or_indices)
+        )
+
     # There are issues here if the learned bones and actual skeleton bones differ
     def RestoreBoneLengths(self, names_or_indices=None):
         selection = self.Hierarchy.GetBoneIndices(names_or_indices)
         self.SetBoneLengths(self.GetDefaultBoneLengths(selection), selection)
 
-    # There are issues here if the learned bones and actual skeleton bones differ
     def SetBoneLengths(self, values, names_or_indices=None):
         selection = self.Hierarchy.GetBoneIndices(names_or_indices)
-        parents = self.Hierarchy.GetParentIndices(selection)
-        parent_positions = self.GetPositions(parents)
-        positions = self.GetPositions(selection)
-        directions = positions - parent_positions
-        valid = Vector3.Length(directions) >= 1e-8
-        fallback = Tensor.ZerosLike(directions)
-        fallback[..., 0] = 1.0
-        directions = Vector3.Normalize(Tensor.Where(valid, directions, fallback))
-        lengths = Tensor.ToBackend(
-            values, Tensor.GetBackend(parent_positions), reference=parent_positions
-        ).reshape(-1, 1)
-        positions = parent_positions + lengths * directions
-        self.SetPositions(Tensor.Where(valid, positions, parent_positions), selection)
+        indices = selection if isinstance(selection, list) else [selection]
+        if len(set(indices)) != len(indices):
+            raise ValueError("Bone length selection must not contain duplicates")
+
+        backend = Tensor.GetBackend(self.Transforms)
+        lengths = Tensor.ToBackend(values, backend).reshape(-1)
+        if lengths.shape[0] != len(indices):
+            raise ValueError(
+                f"Expected {len(indices)} bone lengths, received {lengths.shape[0]}"
+            )
+        if not Tensor.All(lengths >= 0.0, backend=backend).item():
+            raise ValueError("Bone lengths must be non-negative")
+
+        all_indices = self.Hierarchy.GetBoneIndices()
+        parent_indices = self.Hierarchy.GetParentIndices(all_indices)
+        positions = Tensor.Copy(self.GetPositions(all_indices))
+        offsets = positions - positions[parent_indices]
+        target_positions = Tensor.Copy(positions)
+        targets = dict(zip(indices, lengths))
+
+        def GetDepth(index):
+            depth = 0
+            parent = self.Hierarchy.ParentIndices[index]
+            while parent is not None:
+                depth += 1
+                parent = self.Hierarchy.ParentIndices[parent]
+            return depth
+
+        for index in sorted(all_indices, key=GetDepth):
+            parent = self.Hierarchy.ParentIndices[index]
+            if parent is None:
+                continue
+
+            offset = offsets[index]
+            if index in targets:
+                valid = Vector3.Length(offset) >= 1e-8
+                fallback = Tensor.ZerosLike(offset)
+                fallback[..., 0] = 1.0
+                direction = Vector3.Normalize(Tensor.Where(valid, offset, fallback))
+                offset = targets[index] * direction
+            target_positions[index] = target_positions[parent] + offset
+
+        self.SetPositions(target_positions, all_indices)
+        actual_lengths = self.GetCurrentBoneLengths(indices)
+        errors = Tensor.Abs(actual_lengths - lengths)
+        if not Tensor.All(errors <= 1e-5, backend=backend).item():
+            raise RuntimeError("SetBoneLengths failed to enforce the requested lengths")
 
     @staticmethod
     def ComputeAlignment(source, from_pos, to_pos):
@@ -326,6 +369,6 @@ class Skeleton:
     def CreateIK(self, source_name, target_name):
         """Create a FABRIK solver between two named bones."""
         # Import lazily because FABRIK depends on Skeleton's index-based API.
-        from ai4animation.IK.FABRIK import FABRIK
+        from ai4animation.Animation.FABRIK import FABRIK
 
         return FABRIK(self, source_name, target_name)

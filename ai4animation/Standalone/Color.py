@@ -46,3 +46,8 @@ class Color:
     MAGENTA = rl.colors.MAGENTA
     YELLOW = rl.colors.YELLOW
     CYAN = GetColor(0, 1, 1, 1)
+    SKY_BLUE = (106, 155, 214, 255)  # 6A9BD6
+    CORAL = (240, 142, 110, 255)  # F08E6E
+    TEAL = (77, 184, 154, 255)  # 4DB89A
+    HONEY = (217, 184, 74, 255)  # D9B84A
+    LAVENDER = (181, 134, 214, 255)  # B586D6

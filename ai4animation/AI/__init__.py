@@ -3,6 +3,7 @@
 from . import Generators, Plotting
 from .DataSampler import DataSampler
 from .FeedTensor import FeedTensor
+from .NeuralNetwork import NeuralNetwork
 from .ReadTensor import ReadTensor
 
 __all__ = [
@@ -10,5 +11,6 @@ __all__ = [
     "Generators",
     "DataSampler",
     "FeedTensor",
+    "NeuralNetwork",
     "ReadTensor",
 ]

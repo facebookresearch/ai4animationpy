@@ -1,15 +1,10 @@
 # (c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.
 
-from typing import TYPE_CHECKING
-
-from ai4animation import Rotation, Vector3
-
-if TYPE_CHECKING:
-    from ai4animation.IK.FABRIK import FABRIK
+from ai4animation import FABRIK, Rotation, Vector3
 
 
 class LegIK:
-    def __init__(self, ankleIK: "FABRIK", ballIK: "FABRIK"):
+    def __init__(self, ankleIK: FABRIK, ballIK: FABRIK):
         self.AnkleIK = ankleIK
         self.BallIK = ballIK
         ankle_pos = ankleIK.Skeleton.GetPositions(ankleIK.LastBoneIndex()).copy()
@@ -18,18 +13,22 @@ class LegIK:
         self.BallBaseline: float = ball_pos[..., 1]
         self.AnkleBallDistance: float = Vector3.Distance(ankle_pos, ball_pos)
 
+        self.ResetTargets()
+
+    def ResetTargets(self):
+        """Refresh the foot locks from the animated pose while IK is off."""
         self.AnkleTargetPosition = self.AnkleIK.Skeleton.GetPositions(
             self.AnkleIK.LastBoneIndex()
-        )
+        ).copy()
         self.AnkleTargetRotation = self.AnkleIK.Skeleton.GetRotations(
             self.AnkleIK.LastBoneIndex()
-        )
+        ).copy()
         self.BallTargetPosition = self.BallIK.Skeleton.GetPositions(
             self.BallIK.LastBoneIndex()
-        )
+        ).copy()
         self.BallTargetRotation = self.BallIK.Skeleton.GetRotations(
             self.BallIK.LastBoneIndex()
-        )
+        ).copy()
 
     def Solve(
         self,
@@ -66,7 +65,7 @@ class LegIK:
             weight,
         )
 
-        self.AnkleTargetRotation = Rotation.Interpolate(
+        self.AnkleTargetRotation = Rotation.Slerp(
             self.AnkleIK.Skeleton.GetRotations(self.AnkleIK.LastBoneIndex()),
             self.AnkleTargetRotation,
             0.5 * weight,
@@ -95,7 +94,8 @@ class LegIK:
             weight,
         )
 
-        # Enforce ankle-ball distance horizontally while preserving grounded height.
+        # Enforce ankle-ball distance constraint horizontally to preserve
+        # the grounded height computed above.
         grounded_height = self.BallTargetPosition[..., 1]
         direction = self.BallTargetPosition - self.AnkleTargetPosition
         direction[..., 1] = 0.0
@@ -111,7 +111,7 @@ class LegIK:
         )
         self.BallTargetPosition[..., 1] = grounded_height
 
-        self.BallTargetRotation = Rotation.Interpolate(
+        self.BallTargetRotation = Rotation.Slerp(
             self.BallIK.Skeleton.GetRotations(self.BallIK.LastBoneIndex()),
             self.BallTargetRotation,
             0.5 * weight,

@@ -37,7 +37,6 @@ BATCH_SIZE = 32
 FRAMERATE = 30
 DRAW_INTERVAL = 500
 BONES = Definitions.FULL_BODY_NAMES
-SMOOTHING_WINDOW = 2.0
 RESOLUTION = 11
 INPUT_DIM = RESOLUTION * len(BONES) * 9
 OUTPUT_DIM = len(Definitions.FULL_BODY_NAMES) * 9
@@ -54,12 +53,13 @@ class Program:
             [
                 lambda x: RootModule(
                     x,
-                    Definitions.HipName,
-                    Definitions.LeftHipName,
-                    Definitions.RightHipName,
-                    Definitions.LeftShoulderName,
-                    Definitions.RightShoulderName,
-                    Definitions.NeckName,
+                    RootModule.Topology.Biped(
+                        Hip=Definitions.HipName,
+                        LeftHip=Definitions.LeftHipName,
+                        RightHip=Definitions.RightHipName,
+                        LeftShoulder=Definitions.LeftShoulderName,
+                        RightShoulder=Definitions.RightShoulderName,
+                    ),
                 ),
                 lambda x: MotionModule(x),
                 lambda x: MirrorModule(
@@ -76,11 +76,7 @@ class Program:
             function=self.GetTrainingFeatures,
         )
 
-        self.RootSmoothing = TimeSeries(
-            start=-SMOOTHING_WINDOW / 2.0,
-            end=SMOOTHING_WINDOW / 2.0,
-            samples=RESOLUTION,
-        )
+        self.RootSmoothing = 0.5
 
         self.ControlSeries = TimeSeries(start=-0.5, end=0.5, samples=RESOLUTION)
 
@@ -108,22 +104,48 @@ class Program:
 
     def Standalone(self):
         self.Editor = AI4Animation.Scene.AddEntity("Editor").AddComponent(
-            MotionEditor,
-            self.Dataset,
-            os.path.join(ASSETS_PATH, "Model.glb"),
-            Definitions.FULL_BODY_NAMES,
+            MotionEditor(
+                self.Dataset,
+                os.path.join(ASSETS_PATH, "Model.glb"),
+                Definitions.FULL_BODY_NAMES,
+            )
         )
         self.Simulated = AI4Animation.Scene.AddEntity("Simulated").AddComponent(
-            Actor,
-            os.path.join(ASSETS_PATH, "Model.glb"),
-            Definitions.FULL_BODY_NAMES,
+            Actor(
+                os.path.join(ASSETS_PATH, "Model.glb"),
+                Definitions.FULL_BODY_NAMES,
+            )
         )
         AI4Animation.Standalone.Camera.SetTarget(self.Editor.Actor.Entity)
-        self.PauseButton = AI4Animation.GUI.Button(
-            "Pause Training", 0.4, 0.90, 0.2, 0.04, False, True
+        gui = AI4Animation.GUI
+        color = AI4Animation.Color.GetColor
+        self.Panel = gui.Canvas(
+            pos=(0.82, 0.25),
+            size=(0.17, 0.132),
+            label="Motion Grounding",
+            scale_height=False,
+            layout="vertical",
+            padding=(0.04, 0.01),
+            spacing=0.008,
         )
-        self.OffsetY = AI4Animation.GUI.Slider(
-            0.8, 0.10, 0.15, 0.04, 0.0, -1.0, 1.0, label="Offset Y"
+        self.Panel.HeadColor = color(0.09, 0.10, 0.11)
+        self.Panel.BodyColor = color(0.13, 0.14, 0.15, 0.94)
+        self.Panel.FrameColor = color(0.27, 0.29, 0.31)
+        self.PauseButton = self.Panel.AddItem(
+            gui.Button(
+                size=(0.91, 0.033),
+                label="Pause Training",
+                state=False,
+                color_default=color(0.16, 0.17, 0.18),
+                color_hovered=color(0.25, 0.27, 0.29),
+                color_active=color(0.20, 0.45, 0.68),
+                border_default=self.Panel.FrameColor,
+            )
+        )
+        self.OffsetY = self.Panel.AddItem(
+            gui.Slider(
+                size=(0.91, 0.033), value=0.0, min=-1.0, max=1.0, label="Offset Y"
+            )
         )
 
     def Update(self):
@@ -159,15 +181,16 @@ class Program:
         inputs = FeedTensor("X", (len(timestamps), INPUT_DIM))
 
         root = motion.GetModule(RootModule).GetTransforms(
-            timestamps, mirrored, self.RootSmoothing
+            timestamps,
+            mirrored=mirrored,
+            smoothing=self.RootSmoothing,
         )
 
         yOffset = Transform.T(Vector3.Create(0.0, rand_height, 0.0))
         trajectories = motion.GetModule(MotionModule).GetTransforms(
             self.ControlSeries.SimulateTimestamps(timestamps),
+            BONES,
             mirrored=mirrored,
-            names=BONES,
-            smoothing=None,
         )
         trajectories = Transform.TransformationFrom(trajectories, yOffset)
 
@@ -189,9 +212,7 @@ class Program:
         outputs = FeedTensor("Y", (len(timestamps), OUTPUT_DIM))
 
         pose_transforms = Transform.TransformationTo(
-            motion.GetBoneTransformations(
-                timestamps, Definitions.FULL_BODY_NAMES, mirrored
-            ),
+            motion.GetTransforms(timestamps, Definitions.FULL_BODY_NAMES, mirrored),
             root.reshape(-1, 1, 4, 4),
         )
 
@@ -210,14 +231,21 @@ class Program:
         mirrored = self.Editor.Mirror
 
         root = motion.GetModule(RootModule).GetTransforms(
-            timestamp, mirrored, smoothing=self.RootSmoothing
+            timestamp,
+            mirrored=mirrored,
+            scale=self.Editor.Scale,
+            smoothing=self.RootSmoothing,
         )
 
         offset = Transform.T(Vector3.Create(0.0, self.OffsetY.GetValue(), 0.0))
 
         # Trajectories
         trajectories = motion.GetModule(MotionModule).ComputeSeries(
-            timestamp, mirrored, BONES, self.ControlSeries
+            timestamp,
+            BONES,
+            self.ControlSeries,
+            mirrored=mirrored,
+            scale=self.Editor.Scale,
         )
 
         trajectories.Transforms = Transform.TransformationFrom(
@@ -247,7 +275,10 @@ class Program:
             mirrored = self.Editor.Mirror
 
             root = motion.GetModule(RootModule).GetTransforms(
-                timestamp, mirrored, smoothing=self.RootSmoothing
+                timestamp,
+                mirrored=mirrored,
+                scale=self.Editor.Scale,
+                smoothing=self.RootSmoothing,
             )
 
             pose = Transform.TransformationFrom(
@@ -265,9 +296,11 @@ class Program:
         self.Network.train()
 
     def GUI(self):
-        self.PauseButton.GUI()
-        self.OffsetY.GUI()
+        self.PauseButton.Label = "Resume Training" if self.Paused else "Pause Training"
+        self.Panel.GUI()
         self.Paused = self.PauseButton.Active
 
 
-AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)
+if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
+    AI4Animation(Program())

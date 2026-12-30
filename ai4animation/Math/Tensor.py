@@ -16,14 +16,18 @@ class Backend(Enum):
 
 
 class Device(Enum):
-    CPU = -1
-    GPU1 = 0
-    GPU2 = 1
-    GPU3 = 2
-    GPU4 = 3
+    CPU = "cpu"
+    GPU = "cuda"
+    MPS = "mps"
 
 
-TensorDevice = Device.GPU1 if torch.cuda.is_available() else Device.CPU
+TensorDevice = (
+    Device.GPU
+    if torch.cuda.is_available()
+    else Device.MPS
+    if torch.backends.mps.is_available()
+    else Device.CPU
+)
 TensorBackend = Backend.NumPy
 
 
@@ -42,27 +46,28 @@ def GetBackend(tensor):
         return Backend.NumPy
     if isinstance(tensor, torch.Tensor):
         return Backend.PyTorch
-    if isinstance(tensor, tuple):
-        if all(isinstance(item, np.ndarray) for item in tensor):
-            return Backend.NumPy
-        if all(isinstance(item, torch.Tensor) for item in tensor):
-            return Backend.PyTorch
-    # else:
-    # raise TypeError(f"Unsupported tensor type: {type(tensor)}")
-    return Backend.NumPy
+    if isinstance(tensor, (bool, int, float, np.generic)):
+        return Backend.NumPy
+    if isinstance(tensor, (tuple, list)):
+        if not tensor:
+            raise ValueError("Cannot infer a backend from an empty sequence.")
+        backends = {GetBackend(item) for item in tensor}
+        if len(backends) == 1:
+            return backends.pop()
+        raise ValueError(f"Cannot infer a backend from mixed backends: {backends}.")
+    raise ValueError(f"Cannot infer a backend for type {type(tensor).__name__}.")
 
 
-def ToBackend(tensor, backend, reference=None):
+def ToBackend(tensor, backend: Backend):
+    if not isinstance(backend, Backend):
+        raise ValueError(f"Expected Tensor.Backend, received {backend!r}.")
     if backend == Backend.NumPy:
         if isinstance(tensor, torch.Tensor):
             tensor = tensor.detach().cpu().numpy()
-        dtype = reference.dtype if isinstance(reference, np.ndarray) else np.float32
-        return np.asarray(tensor, dtype=dtype)
-
-    dtype = reference.dtype if isinstance(reference, torch.Tensor) else torch.float32
-    device = reference.device if isinstance(reference, torch.Tensor) else None
-    tensor = torch.as_tensor(tensor, dtype=dtype, device=device)
-    return ToDevice(tensor) if device is None else tensor
+        return np.asarray(tensor, dtype=np.float32)
+    if backend == Backend.PyTorch:
+        return ToDevice(torch.as_tensor(tensor, dtype=torch.float32))
+    raise ValueError(f"Unsupported tensor backend: {backend!r}.")
 
 
 def BroadcastShapes(*shapes):
@@ -76,12 +81,9 @@ def BroadcastTo(tensor, shape):
 
 
 def ToDevice(tensor):
-    if TensorDevice == Device.CPU or isinstance(tensor, np.ndarray):
+    if isinstance(tensor, np.ndarray):
         return tensor
-    assert TensorDevice.value < torch.cuda.device_count(), (
-        f"{TensorDevice} not available"
-    )
-    return tensor.to(torch.device("cuda", TensorDevice.value))
+    return tensor.to(torch.device(TensorDevice.value))
 
 
 def ToNumPy(tensor):
@@ -247,12 +249,17 @@ def Transpose(tensor, axis1=-1, axis2=-2):
 
 
 def Normalize(tensor):
-    norm = Norm(tensor)
-    if GetBackend(tensor) == Backend.NumPy:
-        norm = np.maximum(norm, EPS)
-    else:
-        norm = torch.clamp_min(norm, EPS)
-    return tensor / norm
+    backend = GetBackend(tensor)
+    if backend == Backend.NumPy:
+        n = Norm(tensor)
+        idx = np.where(n == 0.0)
+        n[idx] = 1.0
+        tensor = tensor / n
+        return tensor
+    if backend == Backend.PyTorch:
+        n = Norm(tensor)
+        n = torch.where(n == 0.0, torch.ones_like(n), n)
+        return tensor / n
 
 
 def Norm(tensor, axis=-1, keepDim=True):

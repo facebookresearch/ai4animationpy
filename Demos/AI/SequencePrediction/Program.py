@@ -50,12 +50,13 @@ class Program:
             [
                 lambda x: RootModule(
                     x,
-                    Definitions.HipName,
-                    Definitions.LeftHipName,
-                    Definitions.RightHipName,
-                    Definitions.LeftShoulderName,
-                    Definitions.RightShoulderName,
-                    Definitions.NeckName,
+                    RootModule.Topology.Biped(
+                        Hip=Definitions.HipName,
+                        LeftHip=Definitions.LeftHipName,
+                        RightHip=Definitions.RightHipName,
+                        LeftShoulder=Definitions.LeftShoulderName,
+                        RightShoulder=Definitions.RightShoulderName,
+                    ),
                 ),
                 lambda x: MotionModule(x),
                 lambda x: MirrorModule(
@@ -99,14 +100,37 @@ class Program:
 
     def Standalone(self):
         self.Editor = AI4Animation.Scene.AddEntity("Editor").AddComponent(
-            MotionEditor,
-            self.Dataset,
-            os.path.join(ASSETS_PATH, "Model.glb"),
-            BONES,
+            MotionEditor(
+                self.Dataset,
+                os.path.join(ASSETS_PATH, "Model.glb"),
+                BONES,
+            )
         )
         AI4Animation.Standalone.Camera.SetTarget(self.Editor.Actor.Entity)
-        self.PauseButton = AI4Animation.GUI.Button(
-            "Pause Training", 0.4, 0.90, 0.2, 0.04, False, True
+        gui = AI4Animation.GUI
+        color = AI4Animation.Color.GetColor
+        self.Panel = gui.Canvas(
+            pos=(0.82, 0.25),
+            size=(0.17, 0.085),
+            label="Sequence Prediction",
+            scale_height=False,
+            layout="vertical",
+            padding=(0.04, 0.01),
+            spacing=0.008,
+        )
+        self.Panel.HeadColor = color(0.09, 0.10, 0.11)
+        self.Panel.BodyColor = color(0.13, 0.14, 0.15, 0.94)
+        self.Panel.FrameColor = color(0.27, 0.29, 0.31)
+        self.PauseButton = self.Panel.AddItem(
+            gui.Button(
+                size=(0.91, 0.033),
+                label="Pause Training",
+                state=False,
+                color_default=color(0.16, 0.17, 0.18),
+                color_hovered=color(0.25, 0.27, 0.29),
+                color_active=color(0.20, 0.45, 0.68),
+                border_default=self.Panel.FrameColor,
+            )
         )
 
     def Update(self):
@@ -136,23 +160,24 @@ class Program:
         inputs = FeedTensor("X", (len(timestamps), INPUT_DIM))
         outputs = FeedTensor("Y", (len(timestamps), OUTPUT_DIM))
 
-        window = Tensor.RandomUniform(min=0.0, max=1.0)
-        smoothing = TimeSeries(-window / 2, window / 2, 10)
+        smoothing = Tensor.RandomUniform(min=0.0, max=1.0)
         rootInv = Tensor.Inverse(
             motion.GetModule(RootModule).GetTransforms(
-                timestamps, mirrored=mirrored, smoothing=smoothing
+                timestamps,
+                mirrored=mirrored,
+                smoothing=smoothing,
             )
         )
 
         # Inputs
         # transforms = Transform.TransformationTo(
         transforms = Transform.TransformationFrom(
-            motion.GetBoneTransformations(timestamps, BONES, mirrored=mirrored),
+            motion.GetTransforms(timestamps, BONES, mirrored=mirrored),
             rootInv.reshape(-1, 1, 4, 4),
         )
         # velocities = Vector3.DirectionTo(
         velocities = Vector3.DirectionFrom(
-            motion.GetBoneVelocities(timestamps, BONES, mirrored=mirrored),
+            motion.GetVelocities(timestamps, BONES, mirrored=mirrored),
             rootInv.reshape(-1, 1, 4, 4),
         )
         inputs.Feed(Transform.GetPosition(transforms))
@@ -164,7 +189,8 @@ class Program:
         # futureRoot = Transform.TransformationTo(
         futureRoot = Transform.TransformationFrom(
             motion.GetModule(RootModule).GetTransforms(
-                self.FutureSeries.SimulateTimestamps(timestamps), mirrored
+                self.FutureSeries.SimulateTimestamps(timestamps),
+                mirrored=mirrored,
             ),
             rootInv.reshape(-1, 1, 4, 4),
         )
@@ -172,8 +198,8 @@ class Program:
         futureMotion = Transform.TransformationFrom(
             motion.GetModule(MotionModule).GetTransforms(
                 self.FutureSeries.SimulateTimestamps(timestamps),
-                mirrored,
                 BONES,
+                mirrored=mirrored,
             ),
             rootInv.reshape(-1, 1, 1, 4, 4),
         )
@@ -236,13 +262,15 @@ class Program:
         self.Network.train()
 
     def GUI(self):
-        self.PauseButton.GUI()
+        self.PauseButton.Label = "Resume Training" if self.Paused else "Pause Training"
+        self.Panel.GUI()
         self.Paused = self.PauseButton.Active
 
 
 def main():
-    AI4Animation(Program(), mode=AI4Animation.Mode.STANDALONE)
+    AI4Animation(Program())
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

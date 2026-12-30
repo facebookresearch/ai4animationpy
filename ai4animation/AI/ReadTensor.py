@@ -77,7 +77,10 @@ class ReadTensor:
                 mask.append(1)
             if z:
                 mask.append(2)
-            values = Tensor.Shapify(Vector3.Zero(), self.DetermineShape(shape)[:-1])
+            values = Tensor.Shapify(
+                Vector3.Zero(backend=Tensor.GetBackend(self.Data)),
+                self.DetermineShape(shape)[:-1],
+            )
             values[..., mask] = self.Read(shape)
 
         return values

@@ -31,9 +31,9 @@ def Normalize(value, valueMin, valueMax, resultMin, resultMax):
         return (value - valueMin) / (valueMax - valueMin) * (
             resultMax - resultMin
         ) + resultMin
-    else:
-        print("Not possible to perform normalization.")
-        return value
+    raise ValueError(
+        f"Cannot normalize with identical bounds: valueMin={valueMin}, valueMax={valueMax}"
+    )
 
 
 def Ratio(current, start, end):

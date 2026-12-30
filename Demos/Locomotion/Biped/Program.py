@@ -1,21 +1,16 @@
 # (c) Meta Platforms, Inc. and affiliates. Confidential and proprietary.
 
-import os
 from pathlib import Path
 
 import numpy as np
 import raylib as rl
-import torch
-
-SCRIPT_DIR = Path(__file__).parent
-ASSETS_PATH = str(SCRIPT_DIR.parent.parent / "_ASSETS_/Geno")
-
 from ai4animation import (
     Actor,
     AI4Animation,
     FeedTensor,
     GuidanceModule,
     MotionModule,
+    NeuralNetwork,
     ReadTensor,
     RootModule,
     Rotation,
@@ -26,12 +21,13 @@ from ai4animation import (
     Utility,
     Vector3,
 )
-
-Definitions = Utility.LoadModule(
-    os.path.join(ASSETS_PATH, "Definitions.py"), "Definitions"
-)
 from LegIK import LegIK
 from Sequence import Sequence
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+ASSETS_PATH = SCRIPT_DIR.parent.parent / "_ASSETS_" / "Geno"
+
+Definitions = Utility.LoadModule(str(ASSETS_PATH / "Definitions.py"), "Definitions")
 
 MIN_TIMESCALE = 1.0
 MAX_TIMESCALE = 1.5
@@ -41,32 +37,23 @@ SEQUENCE_WINDOW = 0.5
 SEQUENCE_LENGTH = 16
 SEQUENCE_FPS = 30
 PREDICTION_FPS = 10
-CONTACT_POWER = 3.0
 
 
 # The locomotion system was trained on the Style100 dataset.
 class Program:
     def Start(self):
         self.Actor = AI4Animation.Scene.AddEntity("Actor").AddComponent(
-            Actor,
-            os.path.join(ASSETS_PATH, "Model.glb"),
-            Definitions.FULL_BODY_NAMES,
-            True,
+            Actor(
+                str(ASSETS_PATH / "Model.glb"),
+                Definitions.FULL_BODY_NAMES,
+            )
         )
         AI4Animation.Standalone.Camera.SetTarget(self.Actor.Entity)
 
-        self.Model = torch.load(
-            os.path.join(SCRIPT_DIR, "Network.pt"), weights_only=False
+        self.Model = NeuralNetwork.LoadModel(SCRIPT_DIR / "Network.pt", trusted=True)
+        self.PostProcessor = NeuralNetwork.LoadModel(
+            SCRIPT_DIR / "PostProcessor.pt", trusted=True
         )
-        self.Model.eval()
-
-        self.PostProcessor = torch.load(
-            os.path.join(SCRIPT_DIR, "PostProcessor.pt"), weights_only=False
-        )
-        self.PostProcessor.eval()
-
-        self.SolverIterations = 1
-        self.SolverAccuracy = 1e-3
 
         self.NetworkIterations = 3
 
@@ -74,6 +61,9 @@ class Program:
         self.Timescale = 1.0
 
         self.TrajectoryCorrection = 0.25
+        self.ContactPower = 3.0
+        self.ConnectionPower = 2.0
+        self.EulerIntegration = 0.5
 
         self.ControlSeries = TimeSeries(0.0, SEQUENCE_WINDOW, SEQUENCE_LENGTH)
         self.SimulationObject = RootModule.Series(self.ControlSeries)
@@ -85,16 +75,13 @@ class Program:
             self.Actor.Skeleton.GetPositions().copy(),
         )
         self.GuidanceTemplates = {}
-        directory = "Guidances"
-        for path in sorted(os.listdir(directory)):
-            with np.load(directory + "/" + path, allow_pickle=True) as data:
-                id = Path(path).stem
-                names = data["Names"]
-                positions = data["Positions"]
-                self.GuidanceTemplates[id] = GuidanceModule.Guidance(
-                    id, names, positions
+        for path in sorted((SCRIPT_DIR / "Guidances").glob("*.npz")):
+            with np.load(path, allow_pickle=True) as data:
+                name = path.stem
+                self.GuidanceTemplates[name] = GuidanceModule.Guidance(
+                    name, data["Names"], data["Positions"]
                 )
-                print("Added Guidance:", id)
+                print("Added Guidance:", name)
 
         self.GuidanceNames = sorted(self.GuidanceTemplates.keys())
 
@@ -104,7 +91,7 @@ class Program:
             self.SelectedGuidance
         ].Positions.copy()
 
-        self.Previous = None
+        self.DirectionMouseStart = None
         self.Sequence = None
 
         self.ContactBones = [
@@ -113,55 +100,44 @@ class Program:
             Definitions.RightAnkleName,
             Definitions.RightBallName,
         ]
-        self.ContactIndices = self.Actor.Skeleton.Hierarchy.GetBoneIndices(
-            self.ContactBones
-        )
-
+        missing = [
+            name
+            for name in self.ContactBones
+            if name not in self.Actor.Skeleton.Hierarchy.NameToIndex
+        ]
+        if missing:
+            raise ValueError(f"Actor is missing configured contact bones: {missing}")
+        self.SolveIK = True
+        self.SolverIterations = 1
+        self.SolverAccuracy = 1e-3
+        skeleton = self.Actor.Skeleton
         self.LeftLegIK = LegIK(
-            self.Actor.Skeleton.CreateIK(
-                Definitions.LeftHipName,
-                Definitions.LeftAnkleName,
-            ),
-            self.Actor.Skeleton.CreateIK(
-                Definitions.LeftAnkleName,
-                Definitions.LeftBallName,
-            ),
+            skeleton.CreateIK(Definitions.LeftHipName, Definitions.LeftAnkleName),
+            skeleton.CreateIK(Definitions.LeftAnkleName, Definitions.LeftBallName),
         )
-
-        self.RightLegIK: LegIK = LegIK(
-            self.Actor.Skeleton.CreateIK(
-                Definitions.RightHipName,
-                Definitions.RightAnkleName,
-            ),
-            self.Actor.Skeleton.CreateIK(
-                Definitions.RightAnkleName,
-                Definitions.RightBallName,
-            ),
+        self.RightLegIK = LegIK(
+            skeleton.CreateIK(Definitions.RightHipName, Definitions.RightAnkleName),
+            skeleton.CreateIK(Definitions.RightAnkleName, Definitions.RightBallName),
         )
-
-        self.Timestamp = Time.TotalTime
 
         AI4Animation.Standalone.IO.LogErrorIfGamepadNotAvailable()
 
-    def _set_guidance(self, index):
+    def SetGuidance(self, index):
         self.GuidanceStyleIndex = index % len(self.GuidanceNames)
         self.SelectedGuidance = self.GuidanceNames[self.GuidanceStyleIndex]
         self.GuidanceControl.Positions = self.GuidanceTemplates[
             self.SelectedGuidance
         ].Positions.copy()
-        if hasattr(self, "GuidanceDropdown"):
-            self.GuidanceDropdown.Button.Label = f"Style: {self.SelectedGuidance}"
 
     def Update(self):
         # Update control every frame
         self.Control()
 
-        # Predict future sequence every few frames
+        # Predict on the same clock used to advance the sequence.
         if (
-            self.Timestamp == 0.0
-            or Time.TotalTime - self.Timestamp > 1.0 / PREDICTION_FPS
+            self.Sequence is None
+            or self.Sequence.Timestamps[0] <= -1.0 / PREDICTION_FPS
         ):
-            self.Timestamp = Time.TotalTime
             self.Predict()
 
         # Animate motion every frame
@@ -182,9 +158,9 @@ class Program:
 
             # Handle guidance selection with L1 and R1 buttons
             if AI4Animation.Standalone.IO.IsL1Pressed():
-                self._set_guidance(self.GuidanceStyleIndex - 1)
+                self.SetGuidance(self.GuidanceStyleIndex - 1)
             if AI4Animation.Standalone.IO.IsR1Pressed():
-                self._set_guidance(self.GuidanceStyleIndex + 1)
+                self.SetGuidance(self.GuidanceStyleIndex + 1)
 
         # Keyboard control when no gamepad is available
         else:
@@ -213,9 +189,9 @@ class Program:
 
             # Handle guidance selection with Q and E keys
             if rl.IsKeyPressed(rl.KEY_Q):
-                self._set_guidance(self.GuidanceStyleIndex - 1)
+                self.SetGuidance(self.GuidanceStyleIndex - 1)
             if rl.IsKeyPressed(rl.KEY_E):
-                self._set_guidance(self.GuidanceStyleIndex + 1)
+                self.SetGuidance(self.GuidanceStyleIndex + 1)
 
         velocity = speed * Vector3.ClampMagnitude(
             Vector3.Create(left_stick[0], 0, -left_stick[1]), 1.0
@@ -237,29 +213,38 @@ class Program:
             "Idle" if speed < 0.1 else self.SelectedGuidance
         ].Positions.copy()
 
-        # Correction
-        if self.Sequence is not None:
-            # Trajectory
-            self.RootControl.Transforms = Transform.Interpolate(
-                self.SimulationObject.Transforms,
-                self.Sequence.Trajectory.Transforms,
-                self.TrajectoryCorrection,
-            )
-            for i in range(self.RootControl.SampleCount):
-                target = Transform.GetPosition(self.RootControl.Transforms)[i:]
-                current = self.Actor.Skeleton.GetRootPosition().reshape(-1, 3)
-                time = self.RootControl.Timestamps[i:].reshape(-1, 1)
-                self.RootControl.Velocities[i] = Tensor.Sum(
-                    target - current, axis=0, keepDim=False
-                ) / Tensor.Sum(time, axis=0, keepDim=False)
-            self.RootControl.Velocities = Vector3.Lerp(
-                self.RootControl.Velocities,
-                self.Sequence.Trajectory.Velocities,
-                self.TrajectoryCorrection,
-            )
+        if self.Sequence is None:
+            self.RootControl.Transforms = Tensor.Copy(self.SimulationObject.Transforms)
+            self.RootControl.Velocities = Tensor.Copy(self.SimulationObject.Velocities)
+        else:
+            self.ComputeTrajectory()
+
+    def ComputeTrajectory(self):
+        self.RootControl.Transforms = Transform.Interpolate(
+            self.SimulationObject.Transforms,
+            self.Sequence.Trajectory.Transforms,
+            self.TrajectoryCorrection,
+        )
+        times = self.RootControl.Timestamps
+        offsets = (
+            Transform.GetPosition(self.RootControl.Transforms)
+            - self.Actor.Skeleton.GetRootPosition()
+        )
+        # Fit a velocity from the current pose to each suffix of the trajectory.
+        weightedOffsets = times[:, None] * offsets
+        squaredTimes = times * times
+        for i in range(self.RootControl.SampleCount):
+            self.RootControl.Velocities[i] = Tensor.Sum(
+                weightedOffsets[i:], axis=0, keepDim=False
+            ) / Tensor.Sum(squaredTimes[i:], axis=0, keepDim=False)
+        self.RootControl.Velocities = Vector3.Lerp(
+            self.RootControl.Velocities,
+            self.Sequence.Trajectory.Velocities,
+            self.TrajectoryCorrection,
+        )
 
     def Predict(self):
-        inputs = FeedTensor("X", self.Model.input_dim())
+        inputs = FeedTensor("X", self.Model.TorchModel.input_dim())
 
         root = self.Actor.Skeleton.Root
 
@@ -287,13 +272,13 @@ class Program:
 
         inputs.Feed(self.GuidanceControl.Positions)
 
-        outputs = self.Model(
+        outputs = self.Model.Run(
             inputs.GetTensor().reshape(1, -1), iterations=self.NetworkIterations
         )
-        outputs = outputs.reshape(SEQUENCE_LENGTH, -1)
-        outputs = ReadTensor("Y", Tensor.ToNumPy(outputs))
+        outputs = ReadTensor("Y", Tensor.ToNumPy(outputs.reshape(SEQUENCE_LENGTH, -1)))
 
-        # Generate Sequence
+        # The demo checkpoint predicts incremental root motion and joint data
+        # relative to each future root, not the project's reference-root format.
         futureRootVectors = outputs.ReadVector3()
         futureRootDelta = Tensor.ZerosLike(futureRootVectors)
         for i in range(1, SEQUENCE_LENGTH):
@@ -321,57 +306,53 @@ class Program:
             futureRootTransforms.reshape(SEQUENCE_LENGTH, 1, 4, 4),
         )
 
-        self.Previous = self.Sequence
-        self.Sequence = Sequence()
-        self.Previous = self.Sequence if self.Previous is None else self.Previous
-        self.Sequence.Timestamps = Tensor.LinSpace(
-            0.0, SEQUENCE_WINDOW, SEQUENCE_LENGTH
-        )
-        self.Sequence.Trajectory = RootModule.Series(
-            self.ControlSeries, futureRootTransforms, futureRootVelocities
-        )
-        self.Sequence.Motion = MotionModule.Series(
+        bones = list(self.Actor.Skeleton.Hierarchy.BoneNames)
+        self.Sequence = Sequence(
             self.ControlSeries,
-            list(self.Actor.Skeleton.Hierarchy.BoneNames),
-            futureMotionTransforms,
-            futureMotionVelocities,
+            RootModule.Series(
+                self.ControlSeries, futureRootTransforms, futureRootVelocities
+            ),
+            MotionModule.Series(
+                self.ControlSeries,
+                bones,
+                futureMotionTransforms,
+                futureMotionVelocities,
+            ),
+            previous=self.Sequence,
         )
+        self.Sequence.Connect(self.Actor.Skeleton, self.ConnectionPower)
 
-        # Predict Contacts
-        inputs = FeedTensor("X", self.PostProcessor.input_dim())
-
-        currentTransforms = self.Actor.Skeleton.GetTransforms(self.ContactIndices)
-        currentVelocities = self.Actor.Skeleton.GetVelocities(self.ContactIndices)
-        targetTransforms = self.Sequence.Motion.GetTransforms(self.ContactBones)[
-            1:, :, :
-        ]
-        targetVelocities = self.Sequence.Motion.GetVelocities(self.ContactBones)[
-            1:, :, :
-        ]
-        delta_distances = Vector3.Distance(
-            Transform.GetPosition(currentTransforms),
-            Transform.GetPosition(targetTransforms),
-        )
-        delta_angles = Rotation.Angle(
-            Transform.GetRotation(currentTransforms),
-            Transform.GetRotation(targetTransforms),
-        )
-        delta_velocities = Vector3.Distance(currentVelocities, targetVelocities)
-
+        # Keep the legacy checkpoint's contact features and their order.
+        inputs = FeedTensor("Contacts", self.PostProcessor.TorchModel.input_dim())
+        currentTransforms = self.Actor.Skeleton.GetTransforms(self.ContactBones)
+        targetTransforms = self.Sequence.Motion.GetTransforms(self.ContactBones)[1:]
+        currentVelocities = self.Actor.Skeleton.GetVelocities(self.ContactBones)
+        targetVelocities = self.Sequence.Motion.GetVelocities(self.ContactBones)[1:]
         inputs.Feed(Transform.GetPosition(transforms))
         inputs.Feed(Transform.GetAxisZ(transforms))
         inputs.Feed(Transform.GetAxisY(transforms))
         inputs.Feed(velocities)
-        inputs.Feed(delta_distances)
-        inputs.Feed(delta_angles)
-        inputs.Feed(delta_velocities)
-
+        inputs.Feed(
+            Vector3.Distance(
+                Transform.GetPosition(currentTransforms),
+                Transform.GetPosition(targetTransforms),
+            )
+        )
+        inputs.Feed(
+            Rotation.Angle(
+                Transform.GetRotation(currentTransforms),
+                Transform.GetRotation(targetTransforms),
+            )
+        )
+        inputs.Feed(Vector3.Distance(currentVelocities, targetVelocities))
         contacts = Tensor.ToNumPy(
-            self.PostProcessor(inputs.GetTensor()).reshape(
+            self.PostProcessor.Run(inputs.GetTensor()).reshape(
                 SEQUENCE_LENGTH, len(self.ContactBones)
             )
         )
-        self.Sequence.Contacts = Tensor.Pow(Tensor.Clamp(contacts, 0, 1), CONTACT_POWER)
+        self.Sequence.Contacts = Tensor.Pow(
+            Tensor.Clamp(contacts, 0.0, 1.0), self.ContactPower
+        )
 
     def Animate(self):
         dt = Time.DeltaTime
@@ -398,213 +379,259 @@ class Program:
             self.Synchronization, sync, dt, SYNCHRONIZATION_SENSITIVITY
         )
 
-        sdt = dt * self.Timescale
-
-        blend = (Time.TotalTime - self.Timestamp) * PREDICTION_FPS
-        root = Transform.Interpolate(
-            self.Previous.SampleRoot(sdt), self.Sequence.SampleRoot(sdt), blend
+        skeleton = self.Actor.Skeleton
+        contacts = self.Sequence.Advance(
+            skeleton, dt * self.Timescale, self.EulerIntegration
         )
-        positions = Vector3.Lerp(
-            self.Previous.SamplePositions(sdt),
-            self.Sequence.SamplePositions(sdt),
-            blend,
-        )
-        rotations = Rotation.Interpolate(
-            self.Previous.SampleRotations(sdt),
-            self.Sequence.SampleRotations(sdt),
-            blend,
-        )
-        velocities = Vector3.Lerp(
-            self.Previous.SampleVelocities(sdt),
-            self.Sequence.SampleVelocities(sdt),
-            blend,
-        )
-        contacts = Tensor.Interpolate(
-            self.Previous.SampleContacts(sdt), self.Sequence.SampleContacts(sdt), blend
-        )
-
-        self.Actor.Skeleton.Root = Transform.Interpolate(
-            root, self.Actor.Skeleton.Root, self.Sequence.GetRootLock()
-        )
-        self.Actor.Skeleton.SetTransforms(
-            Transform.TR(
-                Vector3.Lerp(
-                    self.Actor.Skeleton.GetPositions() + velocities * sdt,
-                    positions,
-                    0.5,
-                ),
-                rotations,
+        skeleton.RestoreBoneLengths()
+        skeleton.RestoreBoneAlignments()
+        if self.SolveIK:
+            leftPole = Vector3.PositionFrom(
+                Vector3.UnitZ(), skeleton.GetTransforms(Definitions.LeftKneeName)
             )
-        )
-        self.Actor.Skeleton.SetVelocities(velocities)
-
-        self.Actor.Skeleton.RestoreBoneLengths()
-        self.Actor.Skeleton.RestoreBoneAlignments()
-
-        self.LeftLegIK.Solve(
-            ankleContact=contacts[0],
-            ballContact=contacts[1],
-            maxIterations=self.SolverIterations,
-            maxAccuracy=self.SolverAccuracy,
-            poleTarget=Vector3.PositionFrom(
-                Vector3.Create(0.0, 0.0, 1.0),
-                self.Actor.Skeleton.GetTransforms(
-                    self.Actor.Skeleton.Hierarchy.GetBoneIndices(
-                        Definitions.LeftKneeName
-                    )
-                ),
-            ),
-            poleWeight=1.0,
-        )
-        self.RightLegIK.Solve(
-            ankleContact=contacts[2],
-            ballContact=contacts[3],
-            maxIterations=self.SolverIterations,
-            maxAccuracy=self.SolverAccuracy,
-            poleTarget=Vector3.PositionFrom(
-                Vector3.Create(0.0, 0.0, 1.0),
-                self.Actor.Skeleton.GetTransforms(
-                    self.Actor.Skeleton.Hierarchy.GetBoneIndices(
-                        Definitions.RightKneeName
-                    )
-                ),
-            ),
-            poleWeight=1.0,
-        )
+            rightPole = Vector3.PositionFrom(
+                Vector3.UnitZ(), skeleton.GetTransforms(Definitions.RightKneeName)
+            )
+            self.LeftLegIK.Solve(
+                contacts[0],
+                contacts[1],
+                self.SolverIterations,
+                self.SolverAccuracy,
+                leftPole,
+            )
+            self.RightLegIK.Solve(
+                contacts[2],
+                contacts[3],
+                self.SolverIterations,
+                self.SolverAccuracy,
+                rightPole,
+            )
+        else:
+            self.LeftLegIK.ResetTargets()
+            self.RightLegIK.ResetTargets()
 
         self.Actor.SyncToScene()
 
-        self.Previous.Timestamps -= sdt
-        self.Sequence.Timestamps -= sdt
-
     def Standalone(self):
-        self.DrawRootControl = AI4Animation.GUI.Button(
-            "Root Control", 0.8, 0.35, 0.15, 0.04, state=False
+        gui = AI4Animation.GUI
+        color = AI4Animation.Color
+        self.PanelItemWidth = 0.92
+        self.PanelHeadColor = color.GetColor(0.09, 0.10, 0.11, 1.0)
+        self.PanelRowColor = color.GetColor(0.16, 0.17, 0.18, 0.96)
+        self.PanelHoverColor = color.GetColor(0.25, 0.27, 0.29, 0.96)
+        self.PanelActiveColor = color.GetColor(0.20, 0.45, 0.68, 0.92)
+        self.PanelFrameColor = color.GetColor(0.27, 0.29, 0.31, 1.0)
+        self.ControlPanel = gui.Canvas(
+            pos=(0.82, 0.065),
+            size=(0.17, 0.63),
+            label="Locomotion / Biped",
+            scale_height=False,
+            layout="vertical",
+            padding=(0.04, 0.01),
+            spacing=0.004,
         )
-        self.DrawGuidanceControl = AI4Animation.GUI.Button(
-            "Guidance Control", 0.8, 0.40, 0.15, 0.04, state=False
+        panel = self.ControlPanel
+        panel.HeadColor = self.PanelHeadColor
+        panel.BodyColor = color.GetColor(0.13, 0.14, 0.15, 0.94)
+        panel.FrameColor = self.PanelFrameColor
+
+        self.AddPanelSection("VISUALIZATION")
+        self.DrawSimulationObject = self.AddPanelButton("Simulation Object", True)
+        self.DrawRootControl = self.AddPanelButton("Root Control")
+        self.DrawGuidanceControl = self.AddPanelButton("Guidance Control")
+        self.DrawSequence = self.AddPanelButton("Sequence")
+
+        self.AddPanelSection("SYNTHESIS")
+        for member, label, minimum, maximum in (
+            ("TrajectoryCorrection", "Trajectory Correction", 0.0, 1.0),
+            ("ContactPower", "Contact Power", 0.1, 4.0),
+            ("ConnectionPower", "Connection Power", 0.1, 4.0),
+            ("EulerIntegration", "Euler Integration", 0.0, 1.0),
+        ):
+            self.AddPanelSlider(self, member, label, minimum, maximum)
+
+        self.AddPanelSection("LIVE DIAGNOSTICS")
+        panel.AddItem(
+            gui.DrawItem(self.DrawDiagnostics, size=(self.PanelItemWidth, 0.19))
         )
-        self.DrawPreviousSequence = AI4Animation.GUI.Button(
-            "Previous Seq", 0.8, 0.45, 0.15, 0.04, state=False
+        self.AddPanelSection("INPUT")
+        panel.AddItem(
+            gui.DrawItem(self.DrawInputHelp, size=(self.PanelItemWidth, 0.055))
         )
-        self.DrawCurrentSequence = AI4Animation.GUI.Button(
-            "Current Seq", 0.8, 0.50, 0.15, 0.04, state=False
+        columns = 3
+        rows = (len(self.GuidanceNames) + columns - 1) // columns
+        self.StylePanel = gui.Canvas(
+            pos=(0.28, 0.065),
+            size=(0.44, 0.043 + 0.027 * rows),
+            label="Locomotion Styles",
+            scale_height=False,
+        )
+        self.StylePanel.HeadColor = panel.HeadColor
+        self.StylePanel.BodyColor = panel.BodyColor
+        self.StylePanel.FrameColor = panel.FrameColor
+        self.StyleButtons = []
+        for index, name in enumerate(self.GuidanceNames):
+            row, column = divmod(index, columns)
+            style = gui.Button(
+                pos=(0.02 + 0.323 * column, 0.038 + 0.027 * row),
+                size=(0.314, 0.024),
+                label=name,
+                state=name == self.SelectedGuidance,
+                toggle=False,
+            )
+            self.StyleButton(style)
+            self.StyleButtons.append(self.StylePanel.AddItem(style))
+
+    def DrawStylePanel(self):
+        self.StylePanel.GUI()
+        for index, button in enumerate(self.StyleButtons):
+            if button.IsPressed():
+                self.SetGuidance(index)
+                break
+        for index, button in enumerate(self.StyleButtons):
+            button.Active = index == self.GuidanceStyleIndex
+
+    def AddPanelSection(self, title):
+        self.ControlPanel.AddItem(
+            AI4Animation.GUI.Label(
+                title,
+                size=(self.PanelItemWidth, 0.022),
+                font_size=0.011,
+                color=AI4Animation.Color.GetColor(0.57, 0.68, 0.70),
+                background=self.PanelHeadColor,
+            )
         )
 
-        self.GuidanceDropdown = AI4Animation.GUI.Dropdown(
-            f"Guidance: {self.SelectedGuidance}",
-            0.375,
-            0.1,
-            0.25,
-            0.04,
-            options=[
-                (name, (lambda _idx, i=i: self._set_guidance(i)))
-                for i, name in enumerate(self.GuidanceNames)
-            ],
+    def AddPanelSlider(self, owner, member, label, minimum, maximum):
+        return self.ControlPanel.AddItem(
+            AI4Animation.GUI.Slider(
+                size=(self.PanelItemWidth, 0.024),
+                label=label,
+                value=getattr(owner, member),
+                min=minimum,
+                max=maximum,
+            ).Bind(owner, member)
         )
+
+    def AddPanelButton(self, label, state=False):
+        button = AI4Animation.GUI.Button(
+            size=(self.PanelItemWidth, 0.024), label=label, state=state
+        )
+        self.StyleButton(button)
+        return self.ControlPanel.AddItem(button)
+
+    def StyleButton(self, button):
+        button.ColorDefault = self.PanelRowColor
+        button.ColorHovered = self.PanelHoverColor
+        button.ColorActive = self.PanelActiveColor
+        button.BorderDefault = self.PanelFrameColor
+        button.BorderHovered = AI4Animation.Color.LIGHTGRAY
+        button.BorderActive = self.PanelActiveColor
 
     def Draw(self):
-        self.SimulationObject.Draw()
+        if self.DrawSimulationObject.Active:
+            self.SimulationObject.Draw()
 
         if self.DrawRootControl.Active:
             self.RootControl.Draw()
         if self.DrawGuidanceControl.Active:
-            self.GuidanceControl.DrawLegacy(self.Actor)
-        if self.DrawPreviousSequence.Active:
-            self.Previous.Draw(self.Actor.Skeleton, AI4Animation.Color.RED)
-        if self.DrawCurrentSequence.Active:
-            self.Sequence.Draw(self.Actor.Skeleton, AI4Animation.Color.GREEN)
+            self.GuidanceControl.DrawLegacy(self.Actor.Skeleton)
+        if self.DrawSequence.Active and self.Sequence is not None:
+            self.Sequence.Draw(self.Actor.Skeleton)
 
-    def GUI(self):
+    def DrawMeter(self, rectangle, row, label, value, text, fillColor=None):
+        y = rectangle.y + row * 0.027
+        draw = AI4Animation.Draw
+        color = AI4Animation.Color
+        draw.Text(label, rectangle.x, y, 0.012, color.LIGHTGRAY)
+        draw.Text(text, rectangle.x + rectangle.width, y, 0.012, color.WHITE, pivot=1.0)
+        AI4Animation.GUI.HorizontalBar(
+            rectangle.x,
+            y + 0.015,
+            rectangle.width,
+            0.007,
+            max(0.0, min(1.0, value)),
+            backgroundColor=self.PanelRowColor,
+            pivotColor=self.PanelActiveColor if fillColor is None else fillColor,
+        )
+
+    def DrawTimeline(self, rectangle, row, label, sequence, color):
+        if sequence is None:
+            self.DrawMeter(rectangle, row, label, 0.0, "Waiting", color)
+            return
+        start = float(sequence.Timestamps[0])
+        end = float(sequence.Timestamps[-1])
+        self.DrawMeter(
+            rectangle,
+            row,
+            label,
+            -start / (end - start),
+            f"{max(0.0, end):.2f}s",
+            color,
+        )
+
+    def DrawDiagnostics(self, rectangle):
+        color = AI4Animation.Color
+        timescale = float(self.Timescale)
+        synchronization = float(self.Synchronization)
+        self.DrawMeter(
+            rectangle,
+            0,
+            "Timescale",
+            (timescale - MIN_TIMESCALE) / (MAX_TIMESCALE - MIN_TIMESCALE),
+            f"{timescale:.2f}x",
+        )
+        self.DrawMeter(
+            rectangle, 1, "Synchronization", synchronization, f"{synchronization:.0%}"
+        )
+        sequence = self.Sequence
+        previous = None if sequence is None else sequence.Previous
+        self.DrawTimeline(rectangle, 2, "Previous Sequence", previous, color.RED)
+        self.DrawTimeline(rectangle, 3, "Sequence", sequence, color.GREEN)
+        if sequence is None:
+            return
+        blend = float(sequence.GetBlend())
+        self.DrawMeter(rectangle, 4, "Blend Ratio", blend, f"{blend:.0%}")
+        y = rectangle.y + 0.135
+        AI4Animation.Draw.Text("Foot Contacts", rectangle.x, y, 0.012, color.LIGHTGRAY)
+        AI4Animation.GUI.BarPlot(
+            rectangle.x,
+            y + 0.016,
+            rectangle.width,
+            0.036,
+            Tensor.SwapAxes(sequence.Contacts, 0, 1),
+            backgroundColor=self.PanelRowColor,
+            frameColor=self.PanelFrameColor,
+            colors=self.PanelActiveColor,
+        )
+
+    def DrawInputHelp(self, rectangle):
         if AI4Animation.Standalone.IO.GamepadAvailable():
-            AI4Animation.Standalone.IO.DrawController(x=0.9, y=0.9, scale=0.5)
-            AI4Animation.Draw.Text(
-                "Left Stick: Move\nRight Stick: Facing Direction\nL1/R1: Change Style\nLeft Shift: Sprint",
-                0.65,
-                0.85,
-                0.025,
-                AI4Animation.Color.BLACK,
+            lines = (
+                "Left stick: Move   |   Click: Sprint",
+                "Right stick: Face",
+                "L1 / R1: Change style",
             )
         else:
-            AI4Animation.Standalone.IO.DrawWASDQE(x=0.75, y=0.85, scale=0.5)
-            AI4Animation.Draw.Text(
-                "Gamepad recommended.",
-                0.8,
-                0.8,
-                0.025,
-                AI4Animation.Color.RED,
+            lines = (
+                "WASD: Move   |   Shift: Sprint",
+                "Right mouse drag: Face",
+                "Q / E: Change style",
             )
+        for i, line in enumerate(lines):
             AI4Animation.Draw.Text(
-                "WASD: Move\nShift: Sprint\nQ/E: Change Style\nRight Mouse Button: Facing Direction",
-                0.865,
-                0.85,
-                0.025,
-                AI4Animation.Color.BLACK,
+                line,
+                rectangle.x,
+                rectangle.y + i * 0.017,
+                0.012,
+                AI4Animation.Color.LIGHTGRAY,
             )
 
-        AI4Animation.GUI.HorizontalBar(
-            0.8,
-            0.05,
-            0.15,
-            0.04,
-            self.Timescale,
-            label="Timescale",
-            limits=[MIN_TIMESCALE, MAX_TIMESCALE],
-        )
-        AI4Animation.GUI.HorizontalBar(
-            0.8,
-            0.10,
-            0.15,
-            0.04,
-            self.Synchronization,
-            label="Synchronization",
-            limits=[0.0, 1.0],
-        )
-        AI4Animation.GUI.HorizontalPivot(
-            0.8,
-            0.15,
-            0.15,
-            0.04,
-            0.0,
-            label="Previous Sequence",
-            limits=[self.Previous.Timestamps[0], self.Previous.Timestamps[-1]],
-            pivotColor=AI4Animation.Color.RED,
-        )
-        AI4Animation.GUI.HorizontalPivot(
-            0.8,
-            0.20,
-            0.15,
-            0.04,
-            0.0,
-            label="Current Sequence",
-            limits=[self.Sequence.Timestamps[0], self.Sequence.Timestamps[-1]],
-            pivotColor=AI4Animation.Color.GREEN,
-        )
-        AI4Animation.GUI.HorizontalBar(
-            0.8,
-            0.25,
-            0.15,
-            0.04,
-            (Time.TotalTime - self.Timestamp) * PREDICTION_FPS,
-            label="Blend Ratio",
-        )
-        AI4Animation.GUI.BarPlot(
-            0.8,
-            0.30,
-            0.15,
-            0.04,
-            Tensor.SwapAxes(self.Sequence.Contacts, 0, 1),
-            label="Contacts",
-        )
-
-        self.DrawRootControl.GUI()
-        self.DrawGuidanceControl.GUI()
-        self.DrawPreviousSequence.GUI()
-        self.DrawCurrentSequence.GUI()
-
-        self.GuidanceDropdown.Button.Label = f"Style: {self.SelectedGuidance}"
-        self.GuidanceDropdown.GUI()
+    def GUI(self):
+        self.ControlPanel.GUI()
+        self.DrawStylePanel()
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     AI4Animation(Program())

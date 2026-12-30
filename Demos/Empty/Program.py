@@ -25,8 +25,9 @@ class Program:
 
 
 def main():
-    ai4a = AI4Animation(Program("Hello World"), mode=AI4Animation.Mode.HEADLESS)
+    AI4Animation(Program("Hello World"))
 
 
 if __name__ == "__main__":
+    AI4Animation.ArgumentParser().parse_args()
     main()

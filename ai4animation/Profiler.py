@@ -22,7 +22,7 @@ class Profiler:
 
     3. Automatic periodic printing:
        profiler.Check()
-       # profiler will print stats every print_interval seconds
+       # profiler prints a fresh report each print_interval seconds
     """
 
     def __init__(self, print_interval=1.0):
@@ -56,7 +56,7 @@ class Profiler:
             self.instance = cProfile.Profile()
             self.instance.enable()
             self.enabled = True
-            self.last_print_time = time.time()
+            self.last_print_time = time.perf_counter()
 
     def End(self):
         if self.enabled and self.instance is not None:
@@ -71,10 +71,13 @@ class Profiler:
         if not self.enabled or self.instance is None or self.context_mode:
             return
 
-        current_time = time.time()
-        if current_time - self.last_print_time >= self.print_interval:
-            self._print_stats(top_n)
-            self.last_print_time = current_time
+        if time.perf_counter() - self.last_print_time >= self.print_interval:
+            try:
+                self._print_stats(top_n)
+            finally:
+                # Building pstats stops cProfile. Start a fresh window after reporting.
+                self.End()
+                self.Start()
 
     def _print_stats(self, top_n):
         if self.instance is None:
